@@ -66,6 +66,19 @@ function parseArgs(argv) {
       case '--fs-mode':
         opts.fsMode = nextVal();
         break;
+      case '--env':
+      case '--environment':
+        opts.environment = nextVal();
+        break;
+      case '--base-url':
+        opts.baseUrl = nextVal();
+        break;
+      case '--cassette-dir':
+        opts.cassetteDir = nextVal();
+        break;
+      case '--no-fast-dom':
+        opts.fastDom = false;
+        break;
       case '--network':
         opts.network = nextVal();
         break;
@@ -237,19 +250,23 @@ Isolate & Sandbox Options:
   --timeout <ms>           Wall-clock timeout per test in ms (default: 5000)
   --file-timeout <ms>      Wall-clock timeout per file in ms (default: 30000)
   --fs-mode <mode>         cow (default) | memory | readonly | passthrough
-  --network <policy>       deny (default) | allowlist | allow
+  --env <mode>             node (default) | dom (auto happy-dom/jsdom) | happy-dom | jsdom
+  --base-url <url>         Base URL for relative fetch('/api/...') & DOM location (default: http://localhost:3000)
+  --network <policy>       deny (default) | allowlist | allow | record (VCR) | replay (VCR)
   --allow-host <host>      Add allowed host when --network=allowlist
+  --cassette-dir <path>    Directory for deterministic VCR HTTP cassettes (default: .edge-test-cassettes)
   --env-policy <mode>      sanitize (default: strip host secrets) | minimal | inherit
   --frozen-clock           Enable Cloudflare-style frozen Date.now() between I/O turns
   --strict-timers          Fail tests that leave dangling timers/intervals at teardown
-  --no-isolated-storage    Disable per-test transactional VFS/KV snapshot rollback
+  --no-isolated-storage    Disable per-test transactional VFS/KV/DOM snapshot rollback
   --no-bytecode-cache      Disable V8 bytecode caching
   --no-disk-cache          Disable persistent L2 disk bytecode cache
 
 Hybrid Auto-Router & Transpiler Options:
-  --hybrid                 Auto-route pure JS/TS to V8 Isolates & DOM/JSX/SFC to heavy lane
+  --hybrid                 Auto-route pure JS/TS (& fast happy-dom React) vs heavy lane
   --no-hybrid-fallback     Disable automatic fallback of VM-incompatible files to heavy lane
   --hybrid-parallel        Run fast lane and heavy lane concurrently
+  --no-fast-dom            Force DOM/React tests to heavy lane instead of fast V8 Isolate DOM lane
   --heavy-runner <kind>    auto (default: vitest if installed else node:test) | vitest | node
   --heavy-pattern <glob>   Force matching files into heavy lane (repeatable)
   --fast-pattern <glob>    Force matching files into fast lane (repeatable)

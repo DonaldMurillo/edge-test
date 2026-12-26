@@ -23,10 +23,13 @@ export const DEFAULT_CONFIG = Object.freeze({
   watchdogIntervalMs: 10, // Coordinator SAB watchdog polling granularity
 
   // Capability sandbox defaults
+  environment: 'node', // 'node' | 'dom' (auto happy-dom/jsdom) | 'happy-dom' | 'jsdom'
+  baseUrl: 'http://localhost:3000', // Base URL for relative fetch('/api/...') & DOM location
   fsMode: 'cow', // 'cow' (copy-on-write overlay) | 'memory' | 'readonly' | 'passthrough'
   fsAllowedRoots: null, // null => [rootDir, os.tmpdir()]
-  network: 'deny', // 'deny' (Cloudflare globalOutbound: null) | 'allow' | 'allowlist'
+  network: 'deny', // 'deny' | 'allow' | 'allowlist' | 'record' (VCR) | 'replay' (VCR)
   allowHosts: ['localhost', '127.0.0.1', '::1'],
+  cassetteDir: '.edge-test-cassettes', // Directory for deterministic VCR HTTP cassettes
   envPolicy: 'sanitize', // 'sanitize' (default: strip tokens/secrets) | 'minimal' | 'inherit'
   frozenClock: false, // Cloudflare Workers Spectre-mitigation deterministic frozen Date.now() between I/O
   strictTimers: false, // When true, fail tests that leave dangling timers/intervals at teardown
@@ -48,6 +51,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   hybrid: false,
   hybridFallback: true, // Auto-retry VM/TS-strip incompatibility failures on heavy lane & memoize
   hybridParallel: false, // Run fast & heavy lanes concurrently when true
+  fastDom: true, // When true in hybrid mode, run DOM/React tests in fast V8 Isolate pool if host happy-dom + esbuild exist
   heavyRunner: 'auto', // 'auto' (vitest if present else node:test) | 'vitest' | 'node'
   heavyRunnerArgs: [], // Extra CLI flags passed to heavy runner (e.g. ['--no-typecheck'])
   heavyPatterns: [], // Glob/regex patterns forced to heavy lane
@@ -132,6 +136,9 @@ export async function loadConfig(overrides = {}) {
   if (!path.isAbsolute(merged.cacheDir)) {
     merged.cacheDir = path.join(rootDir, merged.cacheDir);
   }
+  if (merged.cassetteDir && !path.isAbsolute(merged.cassetteDir)) {
+    merged.cassetteDir = path.join(rootDir, merged.cassetteDir);
+  }
   if (!merged.daemonSocket) {
     merged.daemonSocket = path.join(merged.cacheDir, 'daemon.sock');
   } else if (!path.isAbsolute(merged.daemonSocket)) {
@@ -152,12 +159,14 @@ export async function loadConfig(overrides = {}) {
 
 /**
  * Parse inline file-level Edge directives from the first 40 lines of a test file:
+ *   // @edge-env node | dom | happy-dom | jsdom
+ *   // @edge-base-url http://localhost:3000
  *   // @edge-isolation isolate | context | test
  *   // @edge-lane fast | heavy
  *   // @edge-cpu-limit 200
  *   // @edge-timeout 2000
  *   // @edge-memory-limit 48
- *   // @edge-network allow | deny | allowlist
+ *   // @edge-network deny | allow | allowlist | record | replay
  *   // @edge-fs cow | memory | readonly | passthrough
  *   // @edge-frozen-clock true
  *   // @edge-strict-timers true
@@ -170,6 +179,13 @@ export function parseFileDirectives(sourceText) {
   while ((match = regex.exec(head)) !== null) {
     const [, key, rawVal] = match;
     switch (key) {
+      case 'env':
+      case 'environment':
+        if (['node', 'dom', 'happy-dom', 'jsdom'].includes(rawVal)) directives.environment = rawVal;
+        break;
+      case 'base-url':
+        directives.baseUrl = rawVal;
+        break;
       case 'isolation':
         if (['context', 'test', 'isolate'].includes(rawVal)) directives.isolation = rawVal;
         break;
@@ -189,7 +205,7 @@ export function parseFileDirectives(sourceText) {
         directives.memoryLimitMb = Number(rawVal);
         break;
       case 'network':
-        if (['deny', 'allow', 'allowlist'].includes(rawVal)) directives.network = rawVal;
+        if (['deny', 'allow', 'allowlist', 'record', 'replay'].includes(rawVal)) directives.network = rawVal;
         break;
       case 'fs':
         if (['cow', 'memory', 'readonly', 'passthrough'].includes(rawVal)) directives.fsMode = rawVal;

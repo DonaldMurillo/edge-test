@@ -290,6 +290,10 @@ async function runInFreshContext({
 }) {
   const realm = createIsolatedRealm({
     name: `edge-realm:${relPath}`,
+    environment: runConfig.environment || 'node',
+    baseUrl: runConfig.baseUrl || 'http://localhost:3000',
+    cassetteDir: runConfig.cassetteDir || null,
+    cassetteKey: relPath,
     rootDir: runConfig.rootDir,
     cwd: runConfig.rootDir,
     fsMode: runConfig.fsMode,

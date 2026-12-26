@@ -14,7 +14,11 @@ const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.edge-te
 export function discoverTestFiles(targets = [], config, { overlay = null } = {}) {
   const rootDir = config.rootDir;
   const discovered = new Set();
-  const includeJsx = Boolean(config.hybrid || (config.transpiler && config.transpiler !== 'native'));
+  const includeJsx = Boolean(
+    config.hybrid ||
+      (config.transpiler && config.transpiler !== 'native') ||
+      (config.environment && config.environment !== 'node')
+  );
   const fileRegex = includeJsx ? HYBRID_TEST_FILE_REGEX : TEST_FILE_REGEX;
 
   const overlayFiles =

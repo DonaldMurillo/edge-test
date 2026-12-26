@@ -11,7 +11,23 @@ export class AssertionError extends Error {
 }
 
 function fmt(val) {
-  return util.inspect(val, { depth: 6, colors: false, compact: true, breakLength: 100 });
+  if (val && typeof val === 'object' && typeof val.nodeType === 'number') {
+    if (typeof val.outerHTML === 'string') {
+      const html = val.outerHTML.replace(/\s+/g, ' ').trim();
+      return html.length > 160 ? `${html.slice(0, 157)}...` : html;
+    }
+    if (typeof val.nodeName === 'string') {
+      return `[DOMNode ${val.nodeName}]`;
+    }
+  }
+  return util.inspect(val, {
+    depth: 4,
+    maxArrayLength: 50,
+    maxStringLength: 300,
+    colors: false,
+    compact: true,
+    breakLength: 100,
+  });
 }
 
 const ASYMMETRIC_SYM = Symbol('edge.asymmetricMatcher');
@@ -245,9 +261,10 @@ function matchesVitestSnapshot(received, expectedSnap) {
 }
 
 function makeMatchers(received, isNot = false, customMatchers = null, snapshotContext = null, customTesters = null) {
-  const assertCond = (pass, message, extra = {}) => {
+  const assertCond = (pass, messageOrFn, extra = {}) => {
     const ok = isNot ? !pass : pass;
     if (!ok) {
+      const message = typeof messageOrFn === 'function' ? messageOrFn() : messageOrFn;
       throw new AssertionError(isNot ? `Expected NOT: ${message}` : message, {
         actual: received,
         ...extra,
@@ -257,34 +274,34 @@ function makeMatchers(received, isNot = false, customMatchers = null, snapshotCo
 
   const matchers = {
     toBe(expected) {
-      assertCond(Object.is(received, expected), `Expected ${fmt(received)} to be ${fmt(expected)}`, {
+      assertCond(Object.is(received, expected), () => `Expected ${fmt(received)} to be ${fmt(expected)}`, {
         expected,
         operator: 'toBe',
       });
     },
     toEqual(expected) {
-      assertCond(deepEqual(received, expected, false, new Map(), customTesters), `Expected ${fmt(received)} to equal ${fmt(expected)}`, {
+      assertCond(deepEqual(received, expected, false, new Map(), customTesters), () => `Expected ${fmt(received)} to equal ${fmt(expected)}`, {
         expected,
         operator: 'toEqual',
       });
     },
     toStrictEqual(expected) {
-      assertCond(deepEqual(received, expected, true, new Map(), customTesters), `Expected ${fmt(received)} to strictly equal ${fmt(expected)}`, {
+      assertCond(deepEqual(received, expected, true, new Map(), customTesters), () => `Expected ${fmt(received)} to strictly equal ${fmt(expected)}`, {
         expected,
         operator: 'toStrictEqual',
       });
     },
     toBeTruthy() {
-      assertCond(Boolean(received), `Expected ${fmt(received)} to be truthy`, { operator: 'toBeTruthy' });
+      assertCond(Boolean(received), () => `Expected ${fmt(received)} to be truthy`, { operator: 'toBeTruthy' });
     },
     toBeFalsy() {
-      assertCond(!received, `Expected ${fmt(received)} to be falsy`, { operator: 'toBeFalsy' });
+      assertCond(!received, () => `Expected ${fmt(received)} to be falsy`, { operator: 'toBeFalsy' });
     },
     toBeNull() {
-      assertCond(received === null, `Expected ${fmt(received)} to be null`, { expected: null, operator: 'toBeNull' });
+      assertCond(received === null, () => `Expected ${fmt(received)} to be null`, { expected: null, operator: 'toBeNull' });
     },
     toBeUndefined() {
-      assertCond(received === undefined, `Expected ${fmt(received)} to be undefined`, {
+      assertCond(received === undefined, () => `Expected ${fmt(received)} to be undefined`, {
         expected: undefined,
         operator: 'toBeUndefined',
       });
@@ -293,36 +310,36 @@ function makeMatchers(received, isNot = false, customMatchers = null, snapshotCo
       assertCond(received !== undefined, `Expected value to be defined`, { operator: 'toBeDefined' });
     },
     toBeNaN() {
-      assertCond(Number.isNaN(received), `Expected ${fmt(received)} to be NaN`, { operator: 'toBeNaN' });
+      assertCond(Number.isNaN(received), () => `Expected ${fmt(received)} to be NaN`, { operator: 'toBeNaN' });
     },
     toBeTypeOf(expectedType) {
       const actualType = typeof received;
-      assertCond(actualType === expectedType, `Expected typeof ${fmt(received)} (${actualType}) to be ${fmt(expectedType)}`, {
+      assertCond(actualType === expectedType, () => `Expected typeof ${fmt(received)} (${actualType}) to be ${fmt(expectedType)}`, {
         actual: actualType,
         expected: expectedType,
         operator: 'toBeTypeOf',
       });
     },
     toBeGreaterThan(n) {
-      assertCond(received > n, `Expected ${fmt(received)} > ${fmt(n)}`, { expected: n, operator: '>' });
+      assertCond(received > n, () => `Expected ${fmt(received)} > ${fmt(n)}`, { expected: n, operator: '>' });
     },
     greaterThan(n) {
       return matchers.toBeGreaterThan(n);
     },
     toBeGreaterThanOrEqual(n) {
-      assertCond(received >= n, `Expected ${fmt(received)} >= ${fmt(n)}`, { expected: n, operator: '>=' });
+      assertCond(received >= n, () => `Expected ${fmt(received)} >= ${fmt(n)}`, { expected: n, operator: '>=' });
     },
     greaterThanOrEqual(n) {
       return matchers.toBeGreaterThanOrEqual(n);
     },
     toBeLessThan(n) {
-      assertCond(received < n, `Expected ${fmt(received)} < ${fmt(n)}`, { expected: n, operator: '<' });
+      assertCond(received < n, () => `Expected ${fmt(received)} < ${fmt(n)}`, { expected: n, operator: '<' });
     },
     lessThan(n) {
       return matchers.toBeLessThan(n);
     },
     toBeLessThanOrEqual(n) {
-      assertCond(received <= n, `Expected ${fmt(received)} <= ${fmt(n)}`, { expected: n, operator: '<=' });
+      assertCond(received <= n, () => `Expected ${fmt(received)} <= ${fmt(n)}`, { expected: n, operator: '<=' });
     },
     lessThanOrEqual(n) {
       return matchers.toBeLessThanOrEqual(n);
@@ -330,7 +347,7 @@ function makeMatchers(received, isNot = false, customMatchers = null, snapshotCo
     toBeCloseTo(expected, precision = 2) {
       const diff = Math.abs(received - expected);
       const maxDiff = Math.pow(10, -precision) / 2;
-      assertCond(diff < maxDiff, `Expected ${fmt(received)} to be close to ${fmt(expected)} (precision ${precision})`, {
+      assertCond(diff < maxDiff, () => `Expected ${fmt(received)} to be close to ${fmt(expected)} (precision ${precision})`, {
         expected,
         operator: 'toBeCloseTo',
       });
@@ -360,7 +377,7 @@ function makeMatchers(received, isNot = false, customMatchers = null, snapshotCo
           }
         }
       }
-      assertCond(pass, `Expected ${fmt(received)} to contain ${fmt(item)}`, { expected: item, operator: 'toContain' });
+      assertCond(pass, () => `Expected ${fmt(received)} to contain ${fmt(item)}`, { expected: item, operator: 'toContain' });
     },
     include(item) {
       return matchers.toContain(item);
@@ -373,7 +390,7 @@ function makeMatchers(received, isNot = false, customMatchers = null, snapshotCo
     },
     toContainEqual(item) {
       const pass = Array.isArray(received) && received.some((el) => deepEqual(el, item, false, new Map(), customTesters));
-      assertCond(pass, `Expected ${fmt(received)} to contain equal ${fmt(item)}`, {
+      assertCond(pass, () => `Expected ${fmt(received)} to contain equal ${fmt(item)}`, {
         expected: item,
         operator: 'toContainEqual',
       });
@@ -607,6 +624,135 @@ function makeMatchers(received, isNot = false, customMatchers = null, snapshotCo
         actual: msg,
         expected: expectedSnap,
       });
+    },
+    // Built-in DOM & React Testing Library convenience matchers (zero extra deps!)
+    toBeInTheDocument() {
+      const pass = Boolean(
+        received &&
+          typeof received === 'object' &&
+          (received.isConnected === true ||
+            (received.ownerDocument && typeof received.ownerDocument.contains === 'function' && received.ownerDocument.contains(received)))
+      );
+      assertCond(pass, `Expected element to be in the document`, {
+        actual: received,
+        operator: 'toBeInTheDocument',
+      });
+    },
+    toHaveTextContent(expectedText) {
+      const actualText =
+        received && typeof received === 'object' && 'textContent' in received
+          ? String(received.textContent ?? '').replace(/\s+/g, ' ').trim()
+          : '';
+      const pass = util.types.isRegExp(expectedText)
+        ? expectedText.test(actualText)
+        : actualText.includes(String(expectedText));
+      assertCond(pass, `Expected element text "${actualText}" to match ${fmt(expectedText)}`, {
+        actual: actualText,
+        expected: expectedText,
+        operator: 'toHaveTextContent',
+      });
+    },
+    toHaveAttribute(attrName, expectedVal) {
+      const hasAttr = Boolean(
+        received && typeof received.hasAttribute === 'function' && received.hasAttribute(attrName)
+      );
+      if (arguments.length === 1) {
+        assertCond(hasAttr, `Expected element to have attribute "${attrName}"`, {
+          actual: hasAttr,
+          expected: attrName,
+          operator: 'toHaveAttribute',
+        });
+        return;
+      }
+      const actualVal = hasAttr && typeof received.getAttribute === 'function' ? received.getAttribute(attrName) : null;
+      const pass = hasAttr && (util.types.isRegExp(expectedVal) ? expectedVal.test(String(actualVal)) : actualVal === String(expectedVal));
+      assertCond(pass, `Expected attribute "${attrName}" to equal ${fmt(expectedVal)}, received ${fmt(actualVal)}`, {
+        actual: actualVal,
+        expected: expectedVal,
+        operator: 'toHaveAttribute',
+      });
+    },
+    toHaveValue(expectedVal) {
+      const actualVal = received && typeof received === 'object' ? received.value : undefined;
+      assertCond(deepEqual(actualVal, expectedVal, false), `Expected element value ${fmt(actualVal)} to equal ${fmt(expectedVal)}`, {
+        actual: actualVal,
+        expected: expectedVal,
+        operator: 'toHaveValue',
+      });
+    },
+    toBeDisabled() {
+      const pass = Boolean(
+        received &&
+          typeof received === 'object' &&
+          (received.disabled === true ||
+            (typeof received.hasAttribute === 'function' && received.hasAttribute('disabled')) ||
+            (typeof received.getAttribute === 'function' && received.getAttribute('aria-disabled') === 'true'))
+      );
+      assertCond(pass, `Expected element to be disabled`, {
+        actual: received,
+        operator: 'toBeDisabled',
+      });
+    },
+    toBeEnabled() {
+      const disabled = Boolean(
+        received &&
+          typeof received === 'object' &&
+          (received.disabled === true ||
+            (typeof received.hasAttribute === 'function' && received.hasAttribute('disabled')) ||
+            (typeof received.getAttribute === 'function' && received.getAttribute('aria-disabled') === 'true'))
+      );
+      assertCond(Boolean(received) && !disabled, `Expected element to be enabled`, {
+        actual: received,
+        operator: 'toBeEnabled',
+      });
+    },
+    toBeVisible() {
+      const inDoc = Boolean(received && received.isConnected !== false);
+      const hiddenAttr = Boolean(received && (received.hidden === true || received.getAttribute?.('hidden') !== null && received.hasAttribute?.('hidden')));
+      const displayNone = received?.style?.display === 'none' || received?.style?.visibility === 'hidden';
+      const pass = Boolean(received && inDoc && !hiddenAttr && !displayNone);
+      assertCond(pass, `Expected element to be visible`, {
+        actual: received,
+        operator: 'toBeVisible',
+      });
+    },
+    toHaveClass(...classNames) {
+      const expected = classNames.flatMap((c) => String(c).trim().split(/\s+/).filter(Boolean));
+      const classList = received?.classList;
+      const classStr = String(received?.className || '');
+      const tokens = classList ? Array.from(classList) : classStr.trim().split(/\s+/).filter(Boolean);
+      const pass = expected.every((cls) => tokens.includes(cls));
+      assertCond(pass, `Expected element classes [${tokens.join(', ')}] to include [${expected.join(', ')}]`, {
+        actual: tokens,
+        expected,
+        operator: 'toHaveClass',
+      });
+    },
+    // Built-in EdgeNetwork API call spy assertion
+    toHaveFetched(matcher, opts = {}) {
+      if (!received || typeof received.callsFor !== 'function') {
+        throw new AssertionError(`toHaveFetched() expects an EdgeNetwork instance (e.g. expect(t.fetch).toHaveFetched('/api/...'))`);
+      }
+      const matched = received.callsFor(matcher, opts?.method || null);
+      let pass = matched.length > 0;
+      if (pass && opts?.times !== undefined) {
+        pass = matched.length === opts.times;
+      }
+      if (pass && opts?.status !== undefined) {
+        pass = matched.some((c) => c.status === opts.status);
+      }
+      if (pass && opts?.body !== undefined) {
+        pass = matched.some((c) => deepEqual(c.body, opts.body, false));
+      }
+      assertCond(
+        pass,
+        `Expected fetch to have called ${fmt(matcher)}${opts?.method ? ` (${opts.method})` : ''}, recorded ${matched.length} matching call(s)`,
+        {
+          actual: matched.map((c) => ({ method: c.method, pathname: c.pathname, status: c.status, body: c.body })),
+          expected: { matcher, ...opts },
+          operator: 'toHaveFetched',
+        }
+      );
     },
   };
 

@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { discoverTestFiles } from '../discovery.mjs';
 import { resolveHostEsbuild } from '../compiler/transformer.mjs';
+import { resolveHostDom } from '../sandbox/dom-env.mjs';
 import { buildSandboxEnv } from '../sandbox/realm.mjs';
 import { summarizeResults } from './runner.mjs';
 
@@ -71,7 +72,7 @@ export function saveHybridFallbackCache(cacheDir, entries) {
 export function classifyTestFile(
   entry,
   config,
-  { heavyMatchers = [], fastMatchers = [], fallbackMemo = {}, hasEsbuild = false, overlay = null } = {}
+  { heavyMatchers = [], fastMatchers = [], fallbackMemo = {}, hasEsbuild = false, hasDom = false, overlay = null } = {}
 ) {
   const rel = entry.relPath.replace(/\\/g, '/');
 
@@ -96,6 +97,11 @@ export function classifyTestFile(
     return { lane: 'heavy', reason: `ext:${ext}` };
   }
 
+  // Remembered fallback from a previous run takes precedence before fast DOM promotion
+  if (fallbackMemo && fallbackMemo[rel]) {
+    return { lane: 'heavy', reason: `memo:${fallbackMemo[rel]}` };
+  }
+
   let source = '';
   try {
     const abs = path.resolve(entry.filePath);
@@ -111,19 +117,14 @@ export function classifyTestFile(
   }
 
   const head = source.split('\n', 50).join('\n');
+  const isJsx = ext === '.tsx' || ext === '.jsx';
+  const canTranspile = !isJsx || ((config.transpiler === 'esbuild' || config.transpiler === 'auto') && hasEsbuild);
+  const canFastDom = config.fastDom !== false && hasDom && canTranspile;
 
-  // 3. Browser / DOM environment pragmas
-  const envPragma = head.match(/@(?:vitest|jest)-environment\s+([a-zA-Z0-9_-]+)/);
-  if (envPragma && envPragma[1] !== 'node') {
-    return { lane: 'heavy', reason: `pragma:${envPragma[1]}` };
-  }
-
-  // 4. DOM / React / Vue browser testing imports
-  if (/from\s+['"](?:@testing-library\/|@vue\/test-utils|jsdom|happy-dom|@playwright\/test|playwright)/.test(source)) {
+  // 3. Deep CJS loader patching / hoisted module mocking / E2E Playwright always go to heavy lane
+  if (/from\s+['"](?:@playwright\/test|playwright|@vue\/test-utils)/.test(source)) {
     return { lane: 'heavy', reason: 'import:browser-dom' };
   }
-
-  // 5. Deep CJS loader patching / hoisted module mocking
   if (/\brequire\s*\(\s*['"](?:proxyquire|rewire)['"]\s*\)|from\s+['"](?:proxyquire|rewire)['"]/.test(source)) {
     return { lane: 'heavy', reason: 'import:cjs-loader-hook' };
   }
@@ -131,18 +132,37 @@ export function classifyTestFile(
     return { lane: 'heavy', reason: 'vitest:hoisted-mock' };
   }
 
-  // 6. JSX / TSX handling: route to heavy unless host esbuild transpiler is active
-  if (ext === '.tsx' || ext === '.jsx') {
-    const canTranspile = (config.transpiler === 'esbuild' || config.transpiler === 'auto') && hasEsbuild;
+  // 4. Explicit `@edge-env dom|happy-dom|jsdom` directive
+  if (entry.directives?.environment && entry.directives.environment !== 'node') {
+    if (canFastDom) {
+      return { lane: 'fast', reason: `fast:dom-isolate`, environment: entry.directives.environment };
+    }
+    return { lane: 'heavy', reason: `directive:@edge-env:${entry.directives.environment}` };
+  }
+
+  // 5. Browser / DOM environment pragmas (`@vitest-environment happy-dom|jsdom`)
+  const envPragma = head.match(/@(?:vitest|jest)-environment\s+([a-zA-Z0-9_-]+)/);
+  if (envPragma && envPragma[1] !== 'node') {
+    if (envPragma[1] === 'happy-dom' && canFastDom) {
+      return { lane: 'fast', reason: 'fast:dom-isolate', environment: 'happy-dom' };
+    }
+    return { lane: 'heavy', reason: `pragma:${envPragma[1]}` };
+  }
+
+  // 6. React Testing Library / DOM imports: run in fast V8 Isolate DOM lane when happy-dom + esbuild exist!
+  if (/from\s+['"](?:@testing-library\/|jsdom|happy-dom)/.test(source)) {
+    if (canFastDom && /from\s+['"]@testing-library\//.test(source)) {
+      return { lane: 'fast', reason: 'fast:dom-isolate', environment: 'dom' };
+    }
+    return { lane: 'heavy', reason: 'import:browser-dom' };
+  }
+
+  // 7. JSX / TSX handling: route to heavy unless host esbuild transpiler is active
+  if (isJsx) {
     if (!canTranspile) {
       return { lane: 'heavy', reason: `ext:${ext}:no-transpiler` };
     }
     return { lane: 'fast', reason: `fast:esbuild-${ext.slice(1)}` };
-  }
-
-  // 7. Remembered fallback from a previous run
-  if (fallbackMemo && fallbackMemo[rel]) {
-    return { lane: 'heavy', reason: `memo:${fallbackMemo[rel]}` };
   }
 
   return { lane: 'fast', reason: 'pure-js-ts' };
@@ -157,6 +177,7 @@ export function partitionTestFiles(entries, config, fallbackMemo = {}, { overlay
   const hasEsbuild = Boolean(
     (config.transpiler === 'esbuild' || config.transpiler === 'auto') && resolveHostEsbuild(config.rootDir)
   );
+  const hasDom = Boolean(config.fastDom !== false && resolveHostDom(config.rootDir, 'happy-dom'));
 
   const fast = [];
   const heavy = [];
@@ -168,10 +189,14 @@ export function partitionTestFiles(entries, config, fallbackMemo = {}, { overlay
       fastMatchers,
       fallbackMemo,
       hasEsbuild,
+      hasDom,
       overlay,
     });
     routingReasons[decision.reason] = (routingReasons[decision.reason] || 0) + 1;
-    const annotated = { ...entry, lane: decision.lane, laneReason: decision.reason };
+    const directives = decision.environment
+      ? { ...(entry.directives || {}), environment: decision.environment }
+      : entry.directives;
+    const annotated = { ...entry, directives, lane: decision.lane, laneReason: decision.reason };
     if (decision.lane === 'heavy') heavy.push(annotated);
     else fast.push(annotated);
   }

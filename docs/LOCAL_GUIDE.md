@@ -169,6 +169,55 @@ edge-test daemon stop      # gracefully drains and shuts down the daemon
 
 ---
 
+### Workflow 4: React Components + Mocked APIs (`--env=dom`)
+
+To run React 18/19 + `@testing-library/react` component integration tests inside `edge-test`'s warm V8 isolates, make sure your target React repo has `happy-dom` (recommended) and `esbuild` in its `devDependencies`:
+
+```bash
+npm install -D happy-dom esbuild
+edge-test --env=dom --transpiler=auto
+```
+
+Or add `// @edge-env dom` at the top of any `.test.tsx` file and use the built-in MSW-style `t.fetch` helpers (with automatic per-test DOM, `localStorage`, and mock rollback):
+
+```tsx
+// @edge-env dom
+import React from 'react';
+import { test, expect } from 'edge:test';
+import { render, screen, fireEvent } from '@testing-library/react';
+import { CheckoutWidget } from './CheckoutWidget';
+
+test('retries after a 503 API fault and confirms order', async (t) => {
+  t.fetch.get('/api/carts/:id', ({ params }) => ({
+    json: { id: params.id, items: [{ id: '1', name: 'Pro', priceCents: 2500 }] },
+  }));
+  t.fetch.post('/api/checkout', async ({ json }) => ({
+    status: 201,
+    json: { orderId: 'ord_42', ...(await json()) },
+  }));
+  t.fetch.failOnce('/api/checkout', 503);
+
+  render(<CheckoutWidget cartId="c1" />);
+  await screen.findByText(/Pro/);
+
+  fireEvent.click(screen.getByRole('button', { name: /place order/i }));
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+  expect(await screen.findByText(/ord_42/)).toBeInTheDocument();
+  expect(t.fetch).toHaveFetched('/api/checkout', { method: 'POST', times: 2 });
+});
+```
+
+Need deterministic offline replay of real staging APIs? Record cassettes once, then replay in `<0.2 ms`:
+
+```bash
+edge-test --network=record   # captures secret-scrubbed cassettes into .edge-test-cassettes/
+edge-test --network=replay   # replays offline from RAM; fails loudly on unrecorded calls
+```
+
+---
+
 ## 4. Optional Project Config (`edge-test.config.mjs`)
 
 For repos that use path aliases, compile-time globals (`__DEV__`), or setup files, drop an `edge-test.config.mjs` (or `.json`) in your project root:

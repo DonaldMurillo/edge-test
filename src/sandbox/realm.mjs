@@ -6,6 +6,7 @@ import { EdgeNetwork } from './network.mjs';
 import { createBindings } from './bindings.mjs';
 import { createProcessShim } from './process-shim.mjs';
 import { createConsoleCapture } from './console-capture.mjs';
+import { createDomEnvironment } from './dom-env.mjs';
 
 /**
  * Constructs a fresh isolated V8 Context Realm (`v8::Context`) inside a warm V8 Isolate.
@@ -101,6 +102,9 @@ export function createIsolatedRealm(options = {}) {
   const network = new EdgeNetwork({
     policy: options.network || 'deny',
     allowHosts: options.allowHosts || ['localhost', '127.0.0.1', '::1'],
+    baseUrl: options.baseUrl || 'http://localhost:3000',
+    cassetteDir: options.cassetteDir || null,
+    cassetteKey: options.cassetteKey || options.name || 'default',
     ioContext,
     clock,
   });
@@ -202,6 +206,21 @@ export function createIsolatedRealm(options = {}) {
     caches: { default: bindings.cache },
   };
 
+  // Optional per-realm DOM environment (happy-dom or jsdom from host repo's node_modules)
+  let domEnv = null;
+  const envKind = options.environment || 'node';
+  if (envKind === 'dom' || envKind === 'happy-dom' || envKind === 'jsdom') {
+    domEnv = createDomEnvironment({
+      environment: envKind,
+      rootDir: options.rootDir || options.cwd || process.cwd(),
+      url: options.baseUrl || 'http://localhost:3000/',
+      network,
+      ioContext,
+      clock,
+    });
+    domEnv.attachToSandbox(sandbox);
+  }
+
   const context = vm.createContext(sandbox, {
     name: options.name || 'edge-test-realm',
     codeGeneration: {
@@ -215,6 +234,20 @@ export function createIsolatedRealm(options = {}) {
   context.globalThis = context;
   context.self = context;
 
+  // Ensure window.fetch delegates through context.fetch so both t.fetch.* AND vi.stubGlobal('fetch', ...) work
+  if (domEnv?.window) {
+    try {
+      Object.defineProperty(domEnv.window, 'fetch', {
+        value: (...args) => context.fetch(...args),
+        writable: true,
+        configurable: true,
+        enumerable: true,
+      });
+    } catch {
+      // ignore if non-configurable
+    }
+  }
+
   const bootTimeUs = Number(process.hrtime.bigint() - bootStartNs) / 1000;
 
   return {
@@ -226,6 +259,7 @@ export function createIsolatedRealm(options = {}) {
     bindings,
     processShim,
     consoleCapture,
+    domEnv,
     bootTimeUs,
 
     snapshotStorage() {
@@ -233,6 +267,7 @@ export function createIsolatedRealm(options = {}) {
         vfs: vfs.snapshot(),
         bindings: bindings.snapshot(),
         network: network.snapshot(),
+        dom: domEnv ? domEnv.snapshot() : null,
         env: { ...processShim.env },
       };
     },
@@ -241,6 +276,9 @@ export function createIsolatedRealm(options = {}) {
       vfs.restore(snap.vfs);
       bindings.restore(snap.bindings);
       network.restore(snap.network);
+      if (domEnv && snap.dom) {
+        domEnv.restore(snap.dom);
+      }
       // Restore process.env keys cleanly without replacing object reference
       for (const k of Object.keys(processShim.env)) {
         if (!(k in snap.env)) delete processShim.env[k];
@@ -250,7 +288,9 @@ export function createIsolatedRealm(options = {}) {
 
     dispose() {
       clock.uninstall();
-      return ioContext.dispose();
+      const leaked = ioContext.dispose();
+      if (domEnv) domEnv.dispose();
+      return leaked;
     },
   };
 }

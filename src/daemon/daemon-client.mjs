@@ -304,6 +304,8 @@ export async function ensureDaemonStarted(config, { waitMs = 6000 } = {}) {
     args.push(`--daemon-socket=${config.daemonSocket}`);
   }
   if (config.hybrid) args.push('--hybrid');
+  if (config.environment && config.environment !== 'node') args.push(`--env=${config.environment}`);
+  if (config.baseUrl && config.baseUrl !== 'http://localhost:3000') args.push(`--base-url=${config.baseUrl}`);
   if (config.transpiler && config.transpiler !== 'native') args.push(`--transpiler=${config.transpiler}`);
   if (config.envPolicy && config.envPolicy !== 'sanitize') args.push(`--env-policy=${config.envPolicy}`);
 

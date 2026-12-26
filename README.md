@@ -180,6 +180,7 @@ All benchmarks were run sequentially on the same **4-core Linux VM, Node.js v22.
 | **`ReactiveX/rxjs`** (`ported/cold`, 147 files · 2,338 tests) | **3.33 s / 2.72 s** | 16.54 s (Vitest `threads`) | **5.0×–6.1×** | 99.96% parity; half the RAM of `vmThreads` |
 | **`colinhacks/zod` v4** (198 files · 2,669 tests) | **8.80 s** | 42.44 s (Vitest `threads`) | **4.82×** | **1.57 GB less RAM** than `vmThreads` |
 | **`faker-js/faker`** (303 files · 13,169 tests) | **15.62 s / 14.53 s** | 47.54 s (`threads`) / 28.03 s (`--no-isolate`) | **3.0×–3.3×** | 13,155/13,169 (99.89%) |
+| **React 19 + Testing Library + Mocked APIs** (50 `.test.tsx` · 200 tests) | **4.06 s L2 / 3.59 s warm / 269 ms inc** | 21.80 s (`threads`) / 6.44 s (`vmThreads`) | **5.4×–6.1×** *(81× inc)* | **200/200**; Vitest `--no-isolate` fails 184/200 |
 | **`vuejs/core` Hybrid** (120 Node + 11 `jsdom` files) | **17.62 s** | 32.55 s (Vitest `threads` all 131) | **1.85×** | 100% real `jsdom` via `--hybrid-parallel` |
 
 <details>
@@ -220,12 +221,37 @@ All benchmarks were run sequentially on the same **4-core Linux VM, Node.js v22.
 
 ---
 
+## React Components & Mocked API Integration Engine (`--env=dom`)
+
+`edge-test` runs full **React 18/19 + `@testing-library/react` + mocked API integration suites** inside warm V8 Isolates while staying **zero npm dependencies** itself:
+
+- **Zero-Dep Host DOM Bridge (`--env=dom|happy-dom|jsdom` / `// @edge-env dom`)**: lazily borrows `happy-dom` (recommended) or `jsdom` from the target repo's `node_modules` once per warm isolate and mounts a fresh per-realm `Window`/`document`/`localStorage` with automatic per-test DOM/storage rollback.
+- **Built-In MSW-Style API Mocking & Fault Injection (`t.fetch`)**: relative URLs (`fetch('/api/orders')`), Express `:param` routes (`t.fetch.get/post/put/patch/delete`), one-shot fault injection (`t.fetch.failOnce('/api/checkout', 503)`), virtual-clock latency (`t.fetch.delay`), call spies (`expect(t.fetch).toHaveFetched(...)`), and full-stack in-process backend mounting (`t.fetch.mount('/api', handler)` + transactional `t.env.KV`).
+- **Deterministic VCR Record/Replay (`--network=record` / `--network=replay`)**: captures real staging/sandbox API calls once into secret-scrubbed `.edge-test-cassettes/*.cassette.json` and replays them from RAM in `<0.2 ms`.
+- **Built-In DOM Matchers**: `toBeInTheDocument()`, `toHaveTextContent()`, `toHaveAttribute()`, `toHaveValue()`, `toBeDisabled()`, `toBeEnabled()`, `toBeVisible()`, `toHaveClass()`, and `toHaveFetched()`.
+
+**Measured on 50 React 19.3 + `@testing-library/react` + Mocked API `.test.tsx` files (200 async tests, `happy-dom`, 4 cores, [`benchmarks/react-integration-bench.mjs`](./benchmarks/react-integration-bench.mjs)):**
+
+| Runner / Mode | Isolation | Wall Time | Tests Passed | Speedup vs. Vitest `threads` |
+|---|---|---:|---|---:|
+| **`edge-test` Warm Daemon (1-File Incremental)** | **V8 Context + `happy-dom` + CoW VFS/Net** | **269 ms** | **4 / 4** (1 file) | **81.0×** |
+| **`edge-test` Warm Daemon (All 50 Files)** | **V8 Context + `happy-dom` + CoW VFS/Net** | **3.59 s** | **200 / 200** (100% cache) | **6.07×** |
+| **`edge-test` (Cold Pool + L2 Disk Cache)** | **V8 Context + `happy-dom` + CoW VFS/Net** | **4.06 s** | **200 / 200** (`4.94 ms` p50 realm) | **5.37×** |
+| **`edge-test` (Cold Pool + Cold Cache)** | **V8 Context + `happy-dom` + CoW VFS/Net** | **4.36 s** | **200 / 200** (`76.1 MB` peak heap) | **5.00×** |
+| **`edge-test --hybrid --transpiler=auto`** | **Auto-promoted 50/50 `fast:dom-isolate`** | **4.49 s** | **200 / 200** | **4.85×** |
+| Vitest (`--pool=vmThreads --isolate`) | VM Context only | 6.44 s | 200 / 200 | 3.39× |
+| Vitest (`--pool=forks --isolate`) | OS Child Process / file | 17.66 s | 200 / 200 | 1.23× |
+| Vitest (`--pool=threads --isolate`) | Worker Thread / file | 21.80 s | 200 / 200 | 1.00× |
+| Vitest (`--no-isolate`) | None (shared global `fetch` & DOM) | *38.91 s (FAILED)* | *16 / 200 (184 bleed fails)* | *Broken* |
+
+---
+
 ## Hybrid Auto-Router (`--hybrid`)
 
 Real repositories rarely consist of 100% pure JS/TS. `--hybrid` automatically partitions each run into two lanes and merges them into one unified report:
 
-- **Fast Lane (`edge-test` warm V8 Isolate pool)**: pure JS/TS unit & logic tests (plus `.tsx`/`.jsx` when `--transpiler=auto` finds `esbuild` in the target repo's `node_modules`).
-- **Heavy Lane (auto-detected `vitest` or `node --test`)**: files with `@vitest-environment jsdom`/`happy-dom`, `@testing-library/*`, `.vue`/`.svelte`, `proxyquire`, `vi.hoisted`, or explicit `// @edge-lane heavy` directives.
+- **Fast Lane (`edge-test` warm V8 Isolate pool)**: pure JS/TS unit & logic tests, `.tsx`/`.jsx` (via host `esbuild`), and React/`happy-dom`/`@testing-library/react` component integration tests (`fast:dom-isolate` when host `happy-dom` + `esbuild` exist; opt out with `--no-fast-dom`).
+- **Heavy Lane (auto-detected `vitest` or `node --test`)**: files with `@vitest-environment jsdom`, `.vue`/`.svelte`, `@vue/test-utils`, `playwright`, `proxyquire`, `vi.hoisted`, or explicit `// @edge-lane heavy` directives.
 - **Dynamic Auto-Fallback**: compatibility errors hit in the fast lane automatically re-run in the heavy lane and are memoized in `.edge-test-cache/hybrid-heavy-cache.json`.
 
 **Measured on `vuejs/core` (131 mixed files: 120 pure-Node + 11 `@vitest-environment jsdom`):**

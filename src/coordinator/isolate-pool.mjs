@@ -380,6 +380,9 @@ export class IsolatePool {
       directives: job.directives,
       overlay: job.overlay || null,
       effectiveConfig: {
+        environment: job.effectiveConfig.environment,
+        baseUrl: job.effectiveConfig.baseUrl,
+        cassetteDir: job.effectiveConfig.cassetteDir,
         isolation: job.effectiveConfig.isolation,
         isolatedStoragePerTest: job.effectiveConfig.isolatedStoragePerTest,
         cpuLimitMs: job.effectiveConfig.cpuLimitMs,
