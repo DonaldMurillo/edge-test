@@ -37,6 +37,7 @@ export class IsolatePool {
 
     /** @type {Array<object>} */
     this.slots = [];
+    this.pendingBoots = new Set();
     /** @type {Set<object>} */
     this.cordonSlots = new Set();
     /** @type {Array<object>} */
@@ -143,16 +144,22 @@ export class IsolatePool {
   async #spawnPoolSlot(slotIndex, reason = 'initial_boot') {
     const id = `iso-${this._nextIsolateSeq++}`;
     const memoryLimitMb = this.config.memoryLimitMb || 128;
-    const slot = await this.#createWorkerSlot({
+    const boot = this.#createWorkerSlot({
       id,
       slotIndex,
       memoryLimitMb,
       isCordon: false,
       reason,
     });
-    this.slots[slotIndex] = slot;
-    this.#dispatch();
-    return slot;
+    this.pendingBoots.add(boot);
+    try {
+      const slot = await boot;
+      this.slots[slotIndex] = slot;
+      this.#dispatch();
+      return slot;
+    } finally {
+      this.pendingBoots.delete(boot);
+    }
   }
 
   #createWorkerSlot({ id, slotIndex, memoryLimitMb, isCordon, reason }) {
@@ -669,6 +676,9 @@ export class IsolatePool {
 
   async close() {
     this.closed = true;
+    // A replacement can be between construction and READY when the last
+    // file finishes on a sibling worker. Include it in the shutdown snapshot.
+    await Promise.allSettled(this.pendingBoots);
     this.watchdog.stop();
 
     const allSlots = [...this.slots.filter(Boolean), ...this.cordonSlots];

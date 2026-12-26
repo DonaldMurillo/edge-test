@@ -527,11 +527,15 @@ export class EdgeVFS {
   }
 
   createWriteStream(p, options) {
+    return new Writable(this.#writeOptions(p, options));
+  }
+
+  #writeOptions(p, options) {
     const abs = this.resolvePath(p);
     this.#ensureWritable(abs);
     const chunks = [];
     const vfs = this;
-    return new Writable({
+    return {
       write(chunk, enc, cb) {
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, enc));
         cb();
@@ -544,7 +548,7 @@ export class EdgeVFS {
           cb(err);
         }
       },
-    });
+    };
   }
 
   /**
@@ -552,8 +556,46 @@ export class EdgeVFS {
    */
   createNodeFsModules() {
     const vfs = this;
+    class WriteStream extends Writable {
+      constructor(p, options) {
+        super(vfs.#writeOptions(p, options));
+        this.path = p;
+      }
+    }
 
     const promises = {
+      // Keep the handle in the VFS. A native fd would bypass the overlay and
+      // outlive per-test rollback. Reject unsupported modes before any write.
+      open: async (p, flags = 'r') => {
+        const abs = vfs.resolvePath(p);
+        if (flags !== 'r' && flags !== fs.constants.O_RDONLY) {
+          throw makeFsError('ENOTSUP', 'virtual file handles are read-only', abs);
+        }
+        const stat = vfs.statSync(abs);
+        const bytes = vfs.readFileSync(abs);
+        let offset = 0;
+        let closed = false;
+        const check = () => {
+          if (closed) throw makeFsError('EBADF', 'file closed', abs);
+        };
+        const close = async () => { closed = true; };
+        return {
+          close,
+          [Symbol.asyncDispose]: close,
+          async stat() {
+            check();
+            return stat;
+          },
+          async readFile(options) {
+            check();
+            const encoding = typeof options === 'string' ? options : options?.encoding;
+            const rest = bytes.subarray(offset);
+            const result = encoding ? rest.toString(encoding) : Buffer.from(rest);
+            offset = bytes.length;
+            return result;
+          },
+        };
+      },
       readFile: async (p, opts) => vfs.readFileSync(p, opts),
       writeFile: async (p, data, opts) => vfs.writeFileSync(p, data, opts),
       appendFile: async (p, data, opts) => vfs.appendFileSync(p, data, opts),
@@ -607,7 +649,8 @@ export class EdgeVFS {
       realpathSync: realpathSyncFn,
       accessSync: (p) => vfs.accessSync(p),
       createReadStream: (p, opts) => vfs.createReadStream(p, opts),
-      createWriteStream: (p, opts) => vfs.createWriteStream(p, opts),
+      WriteStream,
+      createWriteStream: (p, opts) => new WriteStream(p, opts),
 
       readFile: callbackWrap((p, opts) => vfs.readFileSync(p, opts)),
       writeFile: callbackWrap((p, data, opts) => vfs.writeFileSync(p, data, opts)),

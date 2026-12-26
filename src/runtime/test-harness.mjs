@@ -116,9 +116,11 @@ export class TestHarness {
 
     const makeEach = (registerFn) => (cases) => (name, fn, timeout) => {
       const list = Array.isArray(cases) ? cases : Array.from(cases);
+      // Vitest treats an array in a mixed table as a single value.
+      const tuples = list.every(Array.isArray);
       list.forEach((row, idx) => {
         const title = formatEachTitle(name, row, idx);
-        const callArgs = Array.isArray(row) ? row : [row];
+        const callArgs = tuples ? row : [row];
         const wrapped = () => fn(...callArgs);
         if (timeout !== undefined) registerFn(title, { timeout }, wrapped);
         else registerFn(title, wrapped);
@@ -274,6 +276,7 @@ export class TestHarness {
     harness._snapshotCounters = new Map();
 
     const scopedExpect = createExpect(snapshotContext);
+    scopedExpect.getState = () => ({ testPath: harness.filePath });
     const scopedAssert = createAssert();
     const waitFor = async (callback, options = {}) => {
       const opts = typeof options === 'number' ? { timeout: options } : options || {};
@@ -414,13 +417,13 @@ export class TestHarness {
       return;
     }
 
-    let beforeAllError = null;
-    if (hasRunnable && !isSkipped) {
+    let beforeAllError = state.beforeAllError ?? null;
+    if (hasRunnable && !isSkipped && !beforeAllError) {
       for (const hook of suite.beforeAll) {
         try {
           await this.#runWithTimeout(() => hook(), this.config.timeoutMs, 'beforeAll hook');
         } catch (err) {
-          beforeAllError = err;
+          beforeAllError = err || new Error(`beforeAll rejected with ${String(err)}`);
           break;
         }
       }
@@ -436,6 +439,7 @@ export class TestHarness {
           parentSkipped: isSkipped,
           parentOnly: isOnlyScope,
           parentTaskSuite: taskSuite,
+          beforeAllError,
         });
       } else {
         if (state.onlyIndex !== null && child.index !== state.onlyIndex) {
