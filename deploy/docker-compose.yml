@@ -1,0 +1,58 @@
+# Production single-VM deployment for an Always-On Dedicated Warm V8 Isolate Daemon.
+#
+# Usage:
+#   export EDGE_TEST_TOKEN="$(openssl rand -hex 32)"
+#   export TARGET_REPO_PATH="/path/to/your/repo"
+#   docker compose -f deploy/docker-compose.yml up -d --build
+#
+# Local developer offload:
+#   export EDGE_TEST_REMOTE="http://<vm-ip>:4242"
+#   export EDGE_TEST_TOKEN="<same-token>"
+#   edge-test client --changed
+services:
+  edge-test-daemon:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: edge-test-daemon:1.0.0
+    restart: unless-stopped
+    ports:
+      # Put behind TLS reverse proxy (Caddy/nginx/ALB/Cloud Run) in production
+      - "127.0.0.1:4242:4242"
+    environment:
+      PORT: "4242"
+      EDGE_TEST_TOKEN: "${EDGE_TEST_TOKEN:?Set EDGE_TEST_TOKEN before starting}"
+      EDGE_TEST_ISOLATES: "${EDGE_TEST_ISOLATES:-4}"
+      EDGE_TEST_CACHE_DIR: "/var/cache/edge-test"
+    command:
+      - "--hybrid"
+      - "--hybrid-parallel"
+      - "--transpiler=auto"
+      - "--recycle-after=120"
+      - "--idle-recycle-ms=30000"
+    volumes:
+      # Mount repo read-only so tests and remote CoW overlays NEVER mutate host checkout
+      - "${TARGET_REPO_PATH:-..}:/workspace:ro"
+      # Persistent L2 V8 bytecode cache survives container restarts on a separate writable volume
+      - edge_test_cache:/var/cache/edge-test
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=512m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 4G
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4242/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  edge_test_cache:

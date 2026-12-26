@@ -1,0 +1,227 @@
+const useColor = process.stdout.isTTY && !process.env.NO_COLOR;
+const c = {
+  reset: useColor ? '\x1b[0m' : '',
+  bold: useColor ? '\x1b[1m' : '',
+  dim: useColor ? '\x1b[2m' : '',
+  red: useColor ? '\x1b[31m' : '',
+  green: useColor ? '\x1b[32m' : '',
+  yellow: useColor ? '\x1b[33m' : '',
+  blue: useColor ? '\x1b[34m' : '',
+  magenta: useColor ? '\x1b[35m' : '',
+  cyan: useColor ? '\x1b[36m' : '',
+  gray: useColor ? '\x1b[90m' : '',
+};
+
+export function formatSpecReport(runResult, { verbose = false } = {}) {
+  const lines = [];
+  const { summary, files, telemetry, coverage, config } = runResult;
+
+  lines.push('');
+  lines.push(
+    `${c.bold}${c.cyan}edge-test${c.reset} ${c.gray}v1.0.0 · Cloudflare Edge V8 Isolate Test Runner${c.reset} ` +
+      `${c.gray}(isolates=${config.isolates}, mode=${config.isolation}, mem=${config.memoryLimitMb}MB, net=${config.network}, fs=${config.fsMode})${c.reset}`
+  );
+  lines.push('');
+
+  for (const file of files) {
+    const tests = file.tests || [];
+    const failedTests = tests.filter((t) => t.status === 'failed');
+    const fileFailed = Boolean(file.fileError) || failedTests.length > 0;
+    const icon = file.bailed
+      ? `${c.yellow}○${c.reset}`
+      : fileFailed
+        ? `${c.red}✖${c.reset}`
+        : `${c.green}✔${c.reset}`;
+
+    const m = file.metrics || {};
+    const wallMs = ((m.wallTimeUs || 0) / 1000).toFixed(1);
+    const cpuMs = ((m.cpuTimeUs || 0) / 1000).toFixed(1);
+    const bootUs = Math.round(m.bootTimeUs || 0);
+    const badge = `${c.gray}[${file.isolateId} · ${file.isolationMode} · ${bootUs}µs realm · ${cpuMs}ms cpu / ${wallMs}ms wall]${c.reset}`;
+    const counts = `${tests.length} test${tests.length === 1 ? '' : 's'}`;
+
+    lines.push(` ${icon} ${c.bold}${file.relPath}${c.reset} ${c.gray}(${counts})${c.reset} ${badge}`);
+
+    if (file.fileError) {
+      const codeTag = file.fileError.code ? `${c.magenta}[${file.fileError.code}]${c.reset} ` : '';
+      lines.push(`     ${c.red}File Error:${c.reset} ${codeTag}${file.fileError.message}`);
+      if (file.fileError.stack) {
+        for (const sl of trimStack(file.fileError.stack)) {
+          lines.push(`       ${c.gray}${sl}${c.reset}`);
+        }
+      }
+    }
+
+    for (const t of tests) {
+      const showTest = verbose || t.status === 'failed' || Boolean(t.leakedHandles);
+      if (!showTest) continue;
+
+      const tIcon =
+        t.status === 'passed'
+          ? `${c.green}✓${c.reset}`
+          : t.status === 'failed'
+            ? `${c.red}✗${c.reset}`
+            : t.status === 'skipped'
+              ? `${c.yellow}−${c.reset}`
+              : `${c.cyan}○${c.reset}`;
+      const tWall = ((t.wallTimeUs || 0) / 1000).toFixed(2);
+      const tCpu = ((t.cpuTimeUs || 0) / 1000).toFixed(2);
+
+      lines.push(`     ${tIcon} ${t.fullName} ${c.gray}(${tCpu}ms cpu / ${tWall}ms wall)${c.reset}`);
+
+      if (t.leakedHandles) {
+        lines.push(
+          `       ${c.yellow}⚠ Cleaned leaked handles: ${t.leakedHandles.timeouts} timeout(s), ${t.leakedHandles.intervals} interval(s)${c.reset}`
+        );
+      }
+      if (t.error) {
+        const codeTag = t.error.code ? `${c.magenta}[${t.error.code}]${c.reset} ` : '';
+        lines.push(`       ${c.red}${codeTag}${t.error.message}${c.reset}`);
+        if (t.error.expected !== undefined || t.error.actual !== undefined) {
+          lines.push(`       ${c.green}expected:${c.reset} ${t.error.expected}`);
+          lines.push(`       ${c.red}actual:  ${c.reset} ${t.error.actual}`);
+        }
+        if (t.error.stack) {
+          for (const sl of trimStack(t.error.stack)) {
+            lines.push(`         ${c.gray}${sl}${c.reset}`);
+          }
+        }
+      }
+      if ((t.status === 'failed' || verbose) && t.console?.length) {
+        for (const entry of t.console) {
+          lines.push(`       ${c.gray}[${entry.level}] ${entry.message}${c.reset}`);
+        }
+      }
+    }
+  }
+
+  // Summary bar
+  lines.push('');
+  lines.push(`${c.gray}${'─'.repeat(78)}${c.reset}`);
+  const filesSummary =
+    `${c.bold}Files:${c.reset}  ` +
+    `${c.green}${summary.passedFiles} passed${c.reset}` +
+    (summary.failedFiles ? `, ${c.red}${summary.failedFiles} failed${c.reset}` : '') +
+    ` (${summary.totalFiles} total)`;
+  const testsSummary =
+    `${c.bold}Tests:${c.reset}  ` +
+    `${c.green}${summary.passedTests} passed${c.reset}` +
+    (summary.failedTests ? `, ${c.red}${summary.failedTests} failed${c.reset}` : '') +
+    (summary.skippedTests ? `, ${c.yellow}${summary.skippedTests} skipped${c.reset}` : '') +
+    (summary.todoTests ? `, ${c.cyan}${summary.todoTests} todo${c.reset}` : '') +
+    ` (${summary.totalTests} total)`;
+  lines.push(` ${filesSummary}`);
+  lines.push(` ${testsSummary}`);
+
+  // Hybrid Auto-Router Breakdown
+  if (runResult.hybrid?.enabled) {
+    const h = runResult.hybrid;
+    const reasons = Object.entries(h.routingReasons || {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join(', ');
+    lines.push('');
+    lines.push(` ${c.bold}${c.magenta}Hybrid Auto-Router${c.reset}`);
+    lines.push(
+      `   ${c.bold}Fast Lane (V8 Pool):${c.reset} ${h.fastFiles} file(s) in ${h.fastWallMs}ms · ` +
+        `${c.bold}Heavy Lane (${h.heavyRunner}):${c.reset} ${h.heavyFiles} file(s) in ${h.heavyWallMs}ms` +
+        (h.fallbackFiles ? ` (${c.yellow}${h.fallbackFiles} auto-fallback${c.reset})` : '')
+    );
+    if (reasons) {
+      lines.push(`   ${c.bold}Routing Reasons:${c.reset}     ${c.gray}${reasons}${c.reset}`);
+    }
+  }
+
+  // Always-On Daemon Metrics
+  if (runResult.daemon) {
+    const d = runResult.daemon;
+    lines.push('');
+    lines.push(` ${c.bold}${c.blue}Always-On Warm Isolate Daemon${c.reset}`);
+    lines.push(
+      `   ${c.bold}Mode:${c.reset}                ${d.incremental ? `incremental (${d.impactedFiles} impacted / ${d.catalogFiles} tracked)` : 'full suite'} · ` +
+        `daemon pid=${d.pid} · total=${d.daemonWallMs}ms · run #${d.runSeq}`
+    );
+    if (d.remoteOverlay) {
+      const ov = d.remoteOverlay;
+      lines.push(
+        `   ${c.bold}Remote CoW Overlay:${c.reset}  ${ov.files} file(s) synced` +
+          (ov.deleted ? `, ${ov.deleted} deleted` : '') +
+          ` (${(ov.bytes / 1024).toFixed(1)} KB in-memory; remote disk untouched)`
+      );
+    }
+  }
+
+  // Cloudflare Edge V8 Runtime Telemetry Panel
+  if (telemetry) {
+    const iso = telemetry.isolates;
+    const ctx = telemetry.contexts;
+    const lat = telemetry.latency;
+    const mem = telemetry.memoryAndGc;
+    const cache = telemetry.bytecodeCache;
+    const evictionReasons = Object.entries(iso.evictionsByReason || {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join(', ');
+
+    lines.push('');
+    lines.push(` ${c.bold}${c.cyan}Edge V8 Runtime Telemetry${c.reset}`);
+    lines.push(
+      `   ${c.bold}Wall / Active CPU:${c.reset}  ${telemetry.totalWallRunMs}ms total wall · ${telemetry.totalActiveCpuMs}ms active CPU ` +
+        `(test CPU p50=${lat.testCpuMs.p50}ms p99=${lat.testCpuMs.p99}ms · wall p50=${lat.testWallMs.p50}ms p99=${lat.testWallMs.p99}ms)`
+    );
+    lines.push(
+      `   ${c.bold}Isolates & Realms:${c.reset}  ${iso.coldBoots} cold isolate boot(s) (avg ${iso.avgColdBootMs}ms) · ` +
+        `${ctx.totalCreated} fresh V8 realm(s) (p50 ${ctx.p50BootUs}µs / p95 ${ctx.p95BootUs}µs)` +
+        (iso.evictionsTotal ? ` · ${c.yellow}${iso.evictionsTotal} eviction(s) [${evictionReasons}]${c.reset}` : '')
+    );
+    lines.push(
+      `   ${c.bold}V8 Bytecode Cache:${c.reset}  ${cache.hitRatePct}% hit rate ` +
+        `(L1=${cache.l1Hits}, L2-disk=${cache.l2Hits}, miss=${cache.misses}) · ` +
+        `${(cache.bytesServed / 1024).toFixed(1)} KB served · ${cache.totalCompileMs}ms compile`
+    );
+    lines.push(
+      `   ${c.bold}V8 Heap & GC:${c.reset}       peak ${mem.peakHeapMb} MB heap (+${mem.peakExternalMb} MB ext) · ` +
+        `${mem.gcCycles} GC cycles (${mem.fullGcCount} full mark-compact) · ${mem.totalGcMs}ms GC (${mem.gcShareOfCpuPct}% CPU)`
+    );
+  }
+
+  // Precise V8 Coverage Table
+  if (coverage && coverage.files.length > 0) {
+    lines.push('');
+    lines.push(` ${c.bold}${c.cyan}V8 Precise Coverage${c.reset}`);
+    lines.push(`   ${'File'.padEnd(42)} ${'Lines'.padStart(8)} ${'Funcs'.padStart(8)} ${'Branch'.padStart(8)}  Uncovered`);
+    lines.push(`   ${c.gray}${'─'.repeat(74)}${c.reset}`);
+    for (const f of coverage.files) {
+      const short = f.file.length > 41 ? '…' + f.file.slice(-40) : f.file;
+      const lCol = colorPct(f.lines.pct);
+      const fCol = colorPct(f.functions.pct);
+      const bCol = colorPct(f.branches.pct);
+      const uncov = f.uncoveredLines.slice(0, 6).join(', ') + (f.uncoveredLines.length > 6 ? ', …' : '');
+      lines.push(
+        `   ${short.padEnd(42)} ${lCol} ${fCol} ${bCol}  ${c.gray}${uncov}${c.reset}`
+      );
+    }
+    const s = coverage.summary;
+    lines.push(`   ${c.gray}${'─'.repeat(74)}${c.reset}`);
+    lines.push(
+      `   ${c.bold}${'All files'.padEnd(42)}${c.reset} ${colorPct(s.lines.pct)} ${colorPct(s.functions.pct)} ${colorPct(s.branches.pct)}`
+    );
+  }
+
+  lines.push(`${c.gray}${'─'.repeat(78)}${c.reset}`);
+  lines.push('');
+  return lines.join('\n');
+}
+
+function colorPct(val) {
+  const str = `${val.toFixed(1)}%`.padStart(8);
+  if (val >= 80) return `${c.green}${str}${c.reset}`;
+  if (val >= 50) return `${c.yellow}${str}${c.reset}`;
+  return `${c.red}${str}${c.reset}`;
+}
+
+function trimStack(stack) {
+  return String(stack)
+    .split('\n')
+    .slice(1, 7)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.includes('node:internal/'));
+}

@@ -1,0 +1,6 @@
+node_modules/
+.edge-test-cache/
+coverage/
+*.log
+*.tgz
+.DS_Store

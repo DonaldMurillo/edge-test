@@ -1,0 +1,74 @@
+# Example GitHub Actions workflow showing two production consumption patterns:
+#   1. Hybrid Fast+Heavy CI job with persistent L2 V8 bytecode cache + JUnit XML annotations
+#   2. Thin Remote Offload job pushing only changed files to a deployed Always-On Warm Daemon
+name: Tests (edge-test Hybrid & Remote Daemon)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  hybrid-ci:
+    name: Hybrid V8 Isolate + Heavy Lane
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Restore L2 V8 Bytecode Cache & Hybrid Routing Memo
+        uses: actions/cache@v4
+        with:
+          path: .edge-test-cache
+          key: edge-test-v8-${{ runner.os }}-node22-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            edge-test-v8-${{ runner.os }}-node22-
+
+      - run: npm ci
+
+      - name: Run Hybrid Suite (Fast V8 Isolates || Heavy Lane)
+        run: |
+          npx edge-test \
+            --hybrid \
+            --hybrid-parallel \
+            --transpiler=auto \
+            --reporter=junit \
+            --report-file=reports/junit.xml
+
+      - name: Publish JUnit Test Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-results
+          path: reports/junit.xml
+
+  # Optional: Offload PR checks to a dedicated Always-On Warm Isolate Daemon (no npm ci in CI!)
+  remote-offload:
+    name: Remote Warm Daemon (CoW Overlay)
+    if: ${{ vars.EDGE_TEST_REMOTE != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Impacted Tests on Remote Warm Isolate Pool
+        env:
+          EDGE_TEST_REMOTE: ${{ vars.EDGE_TEST_REMOTE }}
+          EDGE_TEST_TOKEN: ${{ secrets.EDGE_TEST_TOKEN }}
+        run: |
+          npx edge-test client \
+            --since origin/main \
+            --hybrid \
+            --reporter=junit \
+            --report-file=reports/remote-junit.xml
