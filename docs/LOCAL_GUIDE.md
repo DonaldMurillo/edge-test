@@ -1,0 +1,251 @@
+# Running `edge-test` Locally — Step-by-Step Guide
+
+This guide walks through installing, running, and tuning `edge-test` on your local machine—whether you're trying it out on its own test suite or wiring it into an existing JavaScript/TypeScript repository.
+
+---
+
+## 1. Prerequisites
+
+`edge-test` has **zero npm dependencies**, so the only requirement is **Node.js `>= 22.12.0`** (for native TypeScript type stripping and `vm.SourceTextModule`).
+
+Check your Node version:
+
+```bash
+node -v
+# Expected: v22.12.0 or newer (e.g. v22.23.x)
+```
+
+If you are on an older Node version:
+
+```bash
+# Using nvm
+nvm install 22 && nvm use 22
+
+# Using fnm
+fnm install 22 && fnm use 22
+
+# Using Homebrew (macOS)
+brew install node@22
+```
+
+---
+
+## 2. Install or Link `edge-test` Locally
+
+Pick whichever workflow fits you best:
+
+### Option A: Clone and link globally (recommended for trying across multiple repos)
+
+```bash
+git clone https://github.com/DonaldMurillo/edge-test.git
+cd edge-test
+npm test        # verify everything works on your machine (~1–5s)
+npm link        # puts the `edge-test` command on your PATH
+```
+
+Now you can run `edge-test` from **any** repository on your laptop. (Run `npm unlink -g edge-test` anytime to remove the global symlink.)
+
+### Option B: Run directly without installing globally
+
+```bash
+git clone https://github.com/DonaldMurillo/edge-test.git ~/tools/edge-test
+
+# From inside any project directory:
+node ~/tools/edge-test/bin/edge-test.mjs
+```
+
+### Option C: Add to a project as a `devDependency` from GitHub
+
+```bash
+npm install --save-dev github:DonaldMurillo/edge-test
+npx edge-test
+```
+
+---
+
+## 3. Running Tests Locally (Three Workflows)
+
+### Workflow 1: Standard One-Shot Runs
+
+Run all discovered `*.test.*` and `*.spec.*` files in the current directory:
+
+```bash
+edge-test
+```
+
+Run specific folders or files:
+
+```bash
+edge-test src/utils
+edge-test src/math.test.ts src/parser.spec.ts
+```
+
+Handy everyday flags:
+
+```bash
+# Filter tests by name (regex)
+edge-test -g "should parse"
+
+# Stop on first failing file
+edge-test --bail
+
+# Show every passing test line and captured console.log output
+edge-test --verbose
+
+# Collect V8 Inspector line/function/branch coverage
+edge-test --coverage
+
+# Generate a self-contained interactive HTML telemetry & swimlane report
+edge-test --coverage --reporter=html --report-file=edge-report.html
+
+# Watch mode: keeps V8 isolates warm and re-runs only impacted tests on save
+edge-test --watch
+```
+
+---
+
+### Workflow 2: Hybrid Mode on Existing Vitest / Node Repos (`--hybrid`)
+
+If your repo mixes **pure JS/TS unit tests** with **browser DOM (`jsdom` / `happy-dom`), React/Vue/Svelte component tests, or `proxyquire` tests**, use `--hybrid`:
+
+```bash
+# Auto-route pure JS/TS -> warm V8 isolates, DOM/JSX/SFC -> Vitest (or node:test)
+edge-test --hybrid
+
+# Run both lanes at the same time on multi-core laptops
+edge-test --hybrid --hybrid-parallel
+
+# Also transpile .tsx/.jsx in the fast lane using your repo's own installed esbuild
+edge-test --hybrid --hybrid-parallel --transpiler=auto
+```
+
+#### Pinning individual files to a lane
+
+You can override auto-routing per file by putting a comment in the first 40 lines:
+
+```ts
+// @edge-lane fast
+```
+or
+```ts
+// @edge-lane heavy
+```
+
+Or pass patterns on the CLI:
+
+```bash
+edge-test --hybrid --heavy-pattern "**/dom/**" --fast-pattern "**/pure/**"
+```
+
+> **Tip:** When a fast-lane file hits a compatibility error, `--hybrid` retries it in the heavy lane and remembers it in `.edge-test-cache/hybrid-heavy-cache.json`. Delete `.edge-test-cache/` if you want to clear remembered routing decisions.
+
+---
+
+### Workflow 3: Always-On Local Warm Daemon (Sub-Second Feedback)
+
+Instead of booting V8 isolates on every command, keep a local warm daemon running over a private `0600` Unix socket (`.edge-test-cache/daemon.sock`). After the first warmup run, single-file edits typically finish in **20–100 ms**:
+
+```bash
+# 1. Start the background daemon automatically (if not running) and run the full suite once to warm the dependency graph
+edge-test client --auto-start --full
+
+# 2. Edit a file, then run ONLY transitively impacted tests (uses `git status` / working-tree diff)
+edge-test client --changed
+
+# 3. Run only tests impacted since a branch or commit
+edge-test client --since main
+
+# 4. Run tests impacted by one specific file (great for editor save hooks or AI coding agents)
+edge-test client --changed-file src/pricing/tax.ts
+```
+
+Inspect, rotate, or stop the local daemon anytime:
+
+```bash
+edge-test daemon status    # shows PID, uptime, per-isolate RAM/contexts, tracked modules
+edge-test daemon recycle   # live rolling rotation of all warm isolate slots
+edge-test daemon stop      # gracefully drains and shuts down the daemon
+```
+
+---
+
+## 4. Optional Project Config (`edge-test.config.mjs`)
+
+For repos that use path aliases, compile-time globals (`__DEV__`), or setup files, drop an `edge-test.config.mjs` (or `.json`) in your project root:
+
+```js
+// edge-test.config.mjs
+import path from 'node:path';
+
+export default {
+  // Warm V8 isolate pool size (default: CPU cores, max 8)
+  isolates: 4,
+
+  // Isolation granularity: 'context' (per-file realm), 'test' (per-test realm), 'isolate' (fresh isolate)
+  isolation: 'context',
+
+  // Hybrid auto-routing + optional host esbuild bridge for TSX/JSX
+  hybrid: true,
+  hybridParallel: true,
+  transpiler: 'auto',
+
+  // Capability sandbox policies
+  network: 'deny',          // 'deny' | 'allowlist' | 'allow'
+  allowHosts: ['localhost', '127.0.0.1', '::1'],
+  fsMode: 'cow',            // 'cow' | 'memory' | 'readonly' | 'passthrough'
+  envPolicy: 'sanitize',    // 'sanitize' | 'minimal' | 'inherit'
+
+  // Path aliases (point to the package entry file; subpath imports resolve from its directory) & defines
+  alias: {
+    '@app': path.resolve('src/index.ts'),
+  },
+  define: {
+    __DEV__: true,
+  },
+  setupFiles: [],
+
+  // Optional explicit lane patterns
+  heavyPatterns: ['**/e2e/**', '**/browser/**'],
+  exclude: ['**/node_modules/**', '**/dist/**', '**/.edge-test-cache/**'],
+};
+```
+
+---
+
+## 5. Recommended `package.json` Scripts
+
+Add these alongside your existing test script so you can try `edge-test` without breaking your team's default workflow:
+
+```json
+{
+  "scripts": {
+    "test:edge": "edge-test --hybrid --hybrid-parallel",
+    "test:fast": "edge-test client --auto-start --changed --hybrid",
+    "test:watch": "edge-test --watch",
+    "test:daemon:stop": "edge-test daemon stop"
+  }
+}
+```
+
+Remember to add `.edge-test-cache/` to your project's `.gitignore` so L2 V8 bytecode files and the local daemon socket stay untracked.
+
+---
+
+## 6. Common Local Gotchas & Quick Fixes
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `ERR_EDGE_NETWORK_BLOCKED` on `localhost` tests | Outbound network is default-deny (`--network=deny`) | Pass `--network=allowlist` (allows `localhost`, `127.0.0.1`, `::1` by default) or `--allow-host <host>` |
+| Tests calling `child_process.spawn` or expecting real temp files fail | Copy-on-Write VFS keeps writes in memory so host disk is untouched | Pass `--fs-mode=passthrough` (or add `// @edge-fs passthrough` to that file) |
+| Test reads a secret env var (`*_API_KEY`, `*_TOKEN`) and gets `undefined` | Sandbox strips secret-looking host env vars by default (`--env-policy=sanitize`) | Pass `--env-policy=inherit` for trusted local runs, or pass explicit values via `config.env` |
+| `document is not defined` / `window is not defined` | Test expects a browser DOM (`jsdom` / `happy-dom`) | Run with `--hybrid` so DOM tests route to Vitest automatically, or mark the file `// @edge-lane heavy` |
+| `.tsx` / `.jsx` syntax error | Node 22 native TS stripping doesn't compile JSX | Install `esbuild` in the target repo and pass `--transpiler=auto` (or use `--hybrid`) |
+| `ERR_EDGE_CPU_LIMIT` or `ERR_EDGE_WALL_TIMEOUT` on a slow integration test | Default limits are `1000 ms` active CPU / `5000 ms` wall per test | Raise with `--cpu-limit=5000 --timeout=15000` or add `// @edge-timeout 15000` to that file |
+| Upgraded Node version or stale cache behavior | Bytecode cache is version-tagged automatically, but routing memos persist | Run `rm -rf .edge-test-cache` and restart any running daemon (`edge-test daemon stop`) |
+
+---
+
+## 7. Next Steps
+
+- **Want to offload local runs to a cloud VM / container?** See [`docs/PRODUCTION.md`](./PRODUCTION.md#4-offloading-from-local-laptop--deployed-daemon---remote).
+- **Want to reproduce the benchmarks locally?** Run `npm run bench` inside the `edge-test` repository.

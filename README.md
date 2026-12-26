@@ -64,7 +64,7 @@ Cloudflare solved a nearly identical problem at global scale in `workerd`: keep 
 
 ## Quick Start
 
-Requires **Node.js >= 22.12.0**. No `npm install` needed.
+Requires **Node.js >= 22.12.0**. No `npm install` needed. For a full walkthrough (global `npm link`, `edge-test.config.mjs`, `package.json` scripts, and troubleshooting), see **[`docs/LOCAL_GUIDE.md`](./docs/LOCAL_GUIDE.md)**.
 
 ```bash
 # 1. Clone and verify the self-hosted + integration + security suites
