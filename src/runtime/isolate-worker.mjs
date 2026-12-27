@@ -299,25 +299,34 @@ async function runInFreshContext({
   const useDomPool = allowPools && runConfig.domPool !== false;
   const useVendorPool = allowPools && runConfig.vendorPool !== false;
   const envKind = runConfig.environment || 'node';
-  const realm = createIsolatedRealm({
-    name: `edge-realm:${relPath}`,
-    environment: envKind,
-    baseUrl: runConfig.baseUrl || 'http://localhost:3000',
-    cassetteDir: runConfig.cassetteDir || null,
-    cassetteKey: relPath,
-    rootDir: runConfig.rootDir,
-    cwd: runConfig.rootDir,
-    fsMode: runConfig.fsMode,
-    fsAllowedRoots: runConfig.fsAllowedRoots,
-    network: runConfig.network,
-    allowHosts: runConfig.allowHosts,
-    frozenClock: runConfig.frozenClock,
-    envPolicy: runConfig.envPolicy || 'sanitize',
-    env: runConfig.env,
-    captureConsole: runConfig.captureConsole,
-    domPool: useDomPool ? domPool : null,
-    onActivity: () => control.touchHeartbeat(Date.now()),
-  });
+  // Host runtime initialization (e.g. cold `require('jsdom')` + DOM pool warm boot under V8 coverage)
+  // is infrastructure overhead, not user test CPU burn — pause stall detection until realm is ready.
+  control.setState(ISOLATE_STATE.BOOTING);
+  let realm;
+  try {
+    realm = createIsolatedRealm({
+      name: `edge-realm:${relPath}`,
+      environment: envKind,
+      baseUrl: runConfig.baseUrl || 'http://localhost:3000',
+      cassetteDir: runConfig.cassetteDir || null,
+      cassetteKey: relPath,
+      rootDir: runConfig.rootDir,
+      cwd: runConfig.rootDir,
+      fsMode: runConfig.fsMode,
+      fsAllowedRoots: runConfig.fsAllowedRoots,
+      network: runConfig.network,
+      allowHosts: runConfig.allowHosts,
+      frozenClock: runConfig.frozenClock,
+      envPolicy: runConfig.envPolicy || 'sanitize',
+      env: runConfig.env,
+      captureConsole: runConfig.captureConsole,
+      domPool: useDomPool ? domPool : null,
+      onActivity: () => control.touchHeartbeat(Date.now()),
+    });
+  } finally {
+    control.touchHeartbeat(Date.now());
+    control.setState(ISOLATE_STATE.RUNNING);
+  }
 
   if (overlay) {
     realm.vfs.applyOverlay(overlay);

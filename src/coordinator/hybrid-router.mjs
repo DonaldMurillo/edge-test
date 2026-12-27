@@ -8,6 +8,11 @@ import { resolveHostTranspiler } from '../compiler/transformer.mjs';
 import { resolveHostDom } from '../sandbox/dom-env.mjs';
 import { buildSandboxEnv } from '../sandbox/realm.mjs';
 import { summarizeResults } from './runner.mjs';
+import {
+  parseLcovReport,
+  mergeCoverageReports,
+  checkCoverageThresholds,
+} from './coverage.mjs';
 
 const COMPAT_FALLBACK_PATTERNS = [
   /document is not defined/i,
@@ -322,24 +327,130 @@ export function isCompatFallbackCandidate(fileResult) {
   return null;
 }
 
+function findPackageWalkingUp(rootDir, pkgName) {
+  let dir = path.resolve(rootDir);
+  while (true) {
+    const candidate = path.join(dir, 'node_modules', ...pkgName.split('/'), 'package.json');
+    if (fs.existsSync(candidate)) return candidate;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+export function detectVitestCoverageProvider(rootDir) {
+  if (findPackageWalkingUp(rootDir, '@vitest/coverage-v8')) return 'v8';
+  if (findPackageWalkingUp(rootDir, '@vitest/coverage-istanbul')) return 'istanbul';
+  return null;
+}
+
 /**
- * Execute heavy-lane files via Vitest (JSON reporter) or `node --test` and normalize
- * into the exact `edge-test` FileResult schema so all reporters merge seamlessly.
+ * Lightweight zero-dependency static import scanner for heavy-lane test files
+ * so `--watch` and `edge-test daemon --changed` accurately track reverse dependencies
+ * across BOTH fast-lane and heavy-lane tests.
+ */
+function scanStaticDeps(entryFile, rootDir, alias = {}, maxDepth = 2) {
+  const absRoot = path.resolve(rootDir);
+  const visited = new Set();
+  const deps = new Set();
+  const queue = [{ file: path.resolve(entryFile), depth: 0 }];
+  const exts = ['', '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '/index.ts', '/index.tsx', '/index.js', '/index.mjs'];
+
+  const tryResolve = (baseDir, spec) => {
+    let target = null;
+    if (spec.startsWith('./') || spec.startsWith('../')) {
+      target = path.resolve(baseDir, spec);
+    } else if (alias && typeof alias === 'object') {
+      for (const [k, v] of Object.entries(alias)) {
+        if (spec === k) {
+          target = path.resolve(absRoot, v);
+          break;
+        }
+        if (spec.startsWith(`${k}/`)) {
+          const base = fs.existsSync(v) && fs.statSync(v).isDirectory() ? v : path.dirname(v);
+          target = path.resolve(base, spec.slice(k.length + 1));
+          break;
+        }
+      }
+    }
+    if (!target) return null;
+    for (const ext of exts) {
+      const candidate = ext ? (target.endsWith(ext) ? target : target + ext) : target;
+      if (candidate.startsWith(absRoot + path.sep) && !candidate.includes(`${path.sep}node_modules${path.sep}`)) {
+        try {
+          if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return null;
+  };
+
+  const importRe = /(?:import\s+(?:[\s\S]*?\s+from\s+)?|export\s+(?:[\s\S]*?\s+from\s+)?|import\s*\(|require\s*\()\s*['"]([^'"]+)['"]/g;
+
+  while (queue.length > 0) {
+    const { file, depth } = queue.shift();
+    if (visited.has(file)) continue;
+    visited.add(file);
+    deps.add(file);
+    if (depth >= maxDepth) continue;
+
+    let src = '';
+    try {
+      src = fs.readFileSync(file, 'utf8');
+    } catch {
+      continue;
+    }
+    const dir = path.dirname(file);
+    let m;
+    importRe.lastIndex = 0;
+    while ((m = importRe.exec(src)) !== null) {
+      const resolved = tryResolve(dir, m[1]);
+      if (resolved && !visited.has(resolved)) {
+        deps.add(resolved);
+        queue.push({ file: resolved, depth: depth + 1 });
+      }
+    }
+  }
+  return Array.from(deps);
+}
+
+/**
+ * Execute heavy-lane files via Vitest/Jest (JSON reporter + optional LCOV coverage)
+ * or `node --test` and normalize into the exact `edge-test` FileResult schema so
+ * all reporters and unified LCOV coverage merge seamlessly.
  */
 export async function runHeavyLane(heavyEntries, config) {
   if (!heavyEntries || heavyEntries.length === 0) {
-    return { files: [], wallMs: 0, runner: 'none' };
+    return { files: [], wallMs: 0, runner: 'none', coverage: null, coverageNote: null };
   }
 
   const detected = detectHeavyRunner(config.rootDir, config);
   const t0 = performance.now();
 
   if (detected.kind === 'vitest' || detected.kind === 'jest') {
-    const outFile = path.join(
-      os.tmpdir(),
-      `edge-test-heavy-${process.pid}-${crypto.randomBytes(4).toString('hex')}.json`
-    );
+    const token = `${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+    const outFile = path.join(os.tmpdir(), `edge-test-heavy-${token}.json`);
+    const covDir = config.coverage ? path.join(os.tmpdir(), `edge-test-heavy-cov-${token}`) : null;
     const relFiles = heavyEntries.map((e) => e.relPath);
+
+    let enableHeavyCov = false;
+    let coverageNote = null;
+    if (config.coverage) {
+      if (detected.kind === 'jest') {
+        enableHeavyCov = true;
+      } else {
+        const provider = detectVitestCoverageProvider(config.rootDir);
+        if (provider) {
+          enableHeavyCov = true;
+        } else {
+          coverageNote = 'Vitest heavy-lane coverage skipped (install @vitest/coverage-v8 or @vitest/coverage-istanbul for unified heavy-lane LCOV).';
+        }
+      }
+    }
+
     const args =
       detected.kind === 'vitest'
         ? [
@@ -347,13 +458,18 @@ export async function runHeavyLane(heavyEntries, config) {
             '--reporter=json',
             `--outputFile=${outFile}`,
             `--maxWorkers=${Math.max(1, config.isolates || 2)}`,
+            ...(enableHeavyCov
+              ? ['--coverage.enabled=true', '--coverage.reporter=lcovonly', `--coverage.reportsDirectory=${covDir}`]
+              : []),
             ...(Array.isArray(config.heavyRunnerArgs) ? config.heavyRunnerArgs : []),
             ...relFiles,
           ]
         : [
             '--json',
             `--outputFile=${outFile}`,
-            '--no-coverage',
+            ...(enableHeavyCov
+              ? ['--coverage', '--coverageReporters=lcovonly', `--coverageDirectory=${covDir}`]
+              : ['--no-coverage']),
             `--maxWorkers=${Math.max(1, config.isolates || 2)}`,
             '--runTestsByPath',
             ...(Array.isArray(config.heavyRunnerArgs) ? config.heavyRunnerArgs : []),
@@ -387,8 +503,37 @@ export async function runHeavyLane(heavyEntries, config) {
       }
     }
 
+    let heavyCoverage = null;
+    if (enableHeavyCov && covDir) {
+      try {
+        const lcovPath = path.join(covDir, 'lcov.info');
+        if (fs.existsSync(lcovPath)) {
+          const lcovText = fs.readFileSync(lcovPath, 'utf8');
+          heavyCoverage = parseLcovReport(lcovText, {
+            rootDir: config.rootDir,
+            lane: `heavy:${detected.kind}`,
+          });
+        }
+      } catch {
+        // ignore unreadable heavy coverage
+      } finally {
+        try {
+          fs.rmSync(covDir, { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+
     const files = normalizeVitestJson(parsed, heavyEntries, config.rootDir, execRes, detected.kind);
-    return { files, wallMs, runner: detected.kind, exitCode: execRes.exitCode };
+    return {
+      files,
+      wallMs,
+      runner: detected.kind,
+      exitCode: execRes.exitCode,
+      coverage: heavyCoverage,
+      coverageNote,
+    };
   }
 
   // Fallback: Node 22 built-in `node --test`
@@ -404,16 +549,23 @@ export async function runHeavyLane(heavyEntries, config) {
   });
   const wallMs = performance.now() - t0;
   const files = normalizeNodeTapOutput(execRes, heavyEntries, wallMs);
-  return { files, wallMs, runner: 'node:test', exitCode: execRes.exitCode };
+  return {
+    files,
+    wallMs,
+    runner: 'node:test',
+    exitCode: execRes.exitCode,
+    coverage: null,
+    coverageNote: config.coverage ? 'node:test heavy lane does not emit LCOV coverage.' : null,
+  };
 }
 
 /**
  * Full Hybrid Runner execution:
  *   1. Discover all test files (including .tsx/.jsx).
- *   2. Partition into `fast` (V8 Isolate Pool) vs `heavy` (Vitest / node:test).
+ *   2. Partition into `fast` (V8 Isolate Pool) vs `heavy` (Vitest / Jest / node:test).
  *   3. Run `fast` through `EdgeRunner` and `heavy` through `runHeavyLane`.
  *   4. Optionally auto-fallback compatibility failures to `heavy` and memoize them.
- *   5. Merge results into one unified report & telemetry object.
+ *   5. Merge results, reverse-deps, and unified multi-lane LCOV coverage.
  */
 export async function runHybridSuite(runner, targets = [], options = {}) {
   const config = runner.config;
@@ -423,20 +575,32 @@ export async function runHybridSuite(runner, targets = [], options = {}) {
   const fallbackMemo = config.hybridFallback !== false ? loadHybridFallbackCache(config.cacheDir) : {};
   const { fast, heavy, routingReasons } = partitionTestFiles(discovered, config, fallbackMemo, { overlay });
 
+  // Register all discovered test files (both fast and heavy) into the runner catalog for daemon/watch incremental lookup
+  if (!overlay) {
+    for (const entry of discovered) {
+      runner.fileCatalog.set(entry.filePath, entry);
+    }
+  }
+
   let fastResult = null;
   let fastWallMs = 0;
-  let heavyRes = { files: [], wallMs: 0, runner: 'none' };
+  let heavyRes = { files: [], wallMs: 0, runner: 'none', coverage: null, coverageNote: null };
+
+  const fastOptions = {
+    ...options,
+    runOverrides: { ...(options.runOverrides || {}), _skipThresholds: true },
+  };
 
   const execFast = async () => {
     if (fast.length === 0) return null;
     const t0 = performance.now();
-    const res = await runner.runDiscovered(fast, options);
+    const res = await runner.runDiscovered(fast, fastOptions);
     fastWallMs = performance.now() - t0;
     return res;
   };
 
   const execHeavy = async () => {
-    if (heavy.length === 0) return { files: [], wallMs: 0, runner: 'none' };
+    if (heavy.length === 0) return { files: [], wallMs: 0, runner: 'none', coverage: null, coverageNote: null };
     return runHeavyLane(heavy, config);
   };
 
@@ -455,6 +619,8 @@ export async function runHybridSuite(runner, targets = [], options = {}) {
   let heavyFiles = heavyRes.files || [];
   let fallbackCount = 0;
   let fallbackWallMs = 0;
+  let fallbackCoverage = null;
+  let heavyCoverageNote = heavyRes.coverageNote || null;
 
   // Dynamic auto-fallback for compatibility walls hit in fast lane
   if (config.hybridFallback !== false && fastFiles.length > 0) {
@@ -475,6 +641,8 @@ export async function runHybridSuite(runner, targets = [], options = {}) {
       fallbackCount = toFallback.length;
       const fbRes = await runHeavyLane(toFallback, config);
       fallbackWallMs = fbRes.wallMs;
+      fallbackCoverage = fbRes.coverage || null;
+      if (!heavyCoverageNote && fbRes.coverageNote) heavyCoverageNote = fbRes.coverageNote;
       if (heavyRes.runner === 'none') heavyRes.runner = fbRes.runner;
       const fbPaths = new Set(toFallback.map((e) => e.filePath));
       fastFiles = fastFiles.filter((f) => !fbPaths.has(f.filePath));
@@ -483,16 +651,44 @@ export async function runHybridSuite(runner, targets = [], options = {}) {
     }
   }
 
+  // Register static reverse-dependencies for heavy-lane files so daemon/watch catches edits impacting heavy tests
+  if (!overlay && heavyFiles.length > 0) {
+    for (const hf of heavyFiles) {
+      const staticDeps = scanStaticDeps(hf.filePath, config.rootDir, config.alias);
+      hf.dependencies = staticDeps;
+      for (const dep of staticDeps) {
+        const absDep = path.resolve(dep);
+        if (!runner.reverseDeps.has(absDep)) {
+          runner.reverseDeps.set(absDep, new Set());
+        }
+        runner.reverseDeps.get(absDep).add(hf.filePath);
+      }
+    }
+  }
+
+  // Merge fast-lane V8 coverage + heavy-lane LCOV coverage into one unified report
+  const covParts = [fastResult?.coverage, heavyRes.coverage, fallbackCoverage].filter(Boolean);
+  const unifiedCoverage =
+    covParts.length > 0 ? mergeCoverageReports(covParts, { rootDir: config.rootDir }) : null;
+
+  const thresholdResult = config.coverage
+    ? checkCoverageThresholds(unifiedCoverage, config.coverageThresholds)
+    : null;
+
   const allFiles = [...fastFiles, ...heavyFiles].sort((a, b) => a.relPath.localeCompare(b.relPath));
   const summary = summarizeResults(allFiles);
   const totalWallMs = Number((performance.now() - totalStart).toFixed(2));
 
   return {
-    ok: summary.failedTests === 0 && summary.failedFiles === 0,
+    ok:
+      summary.failedTests === 0 &&
+      summary.failedFiles === 0 &&
+      (!thresholdResult || thresholdResult.ok),
     summary,
     files: allFiles,
     telemetry: fastResult?.telemetry || null,
-    coverage: fastResult?.coverage || null,
+    coverage: unifiedCoverage,
+    ...(thresholdResult && thresholdResult.thresholds ? { coverageThresholds: thresholdResult } : {}),
     config,
     hybrid: {
       enabled: true,
@@ -504,6 +700,7 @@ export async function runHybridSuite(runner, targets = [], options = {}) {
       heavyWallMs: Number((heavyRes.wallMs + fallbackWallMs).toFixed(1)),
       totalWallMs,
       routingReasons,
+      ...(heavyCoverageNote ? { heavyCoverageNote } : {}),
     },
   };
 }

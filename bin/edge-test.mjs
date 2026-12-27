@@ -2,7 +2,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadConfig } from '../src/config.mjs';
-import { createEdgeRunner, runTests } from '../src/coordinator/runner.mjs';
+import { runTests } from '../src/coordinator/runner.mjs';
+import { diagnoseProject, formatDoctorReport } from '../src/doctor.mjs';
+import { startWatchMode } from '../src/watch.mjs';
 import { startDaemon } from '../src/daemon/daemon-server.mjs';
 import {
   ensureDaemonStarted,
@@ -209,6 +211,24 @@ function parseArgs(argv) {
       case '--coverage':
         opts.coverage = true;
         break;
+      case '--coverage-lines':
+        opts.coverage = true;
+        opts.coverageThresholds = { ...(opts.coverageThresholds || {}), lines: Number(nextVal()) };
+        break;
+      case '--coverage-functions':
+        opts.coverage = true;
+        opts.coverageThresholds = { ...(opts.coverageThresholds || {}), functions: Number(nextVal()) };
+        break;
+      case '--coverage-branches':
+        opts.coverage = true;
+        opts.coverageThresholds = { ...(opts.coverageThresholds || {}), branches: Number(nextVal()) };
+        break;
+      case '--explain':
+        opts.explain = true;
+        break;
+      case '--json':
+        opts.json = true;
+        break;
       case '--reporter':
         opts.reporter = nextVal();
         break;
@@ -240,6 +260,7 @@ edge-test v1.0.0 — Cloudflare Edge V8 Isolate Architecture for Node.js Test Ru
 
 Usage:
   edge-test [paths...] [options]
+  edge-test doctor [paths...] [--json] [--verbose]
   edge-test daemon <start|status|ready|metrics|stop|recycle> [options]
   edge-test client [paths...] [--remote <url>] [--changed|--changed-file <f>|--since <ref>|--auto-start]
 
@@ -264,14 +285,15 @@ Isolate & Sandbox Options:
   --no-disk-cache          Disable persistent L2 disk bytecode cache
 
 Hybrid Auto-Router & Transpiler Options:
-  --hybrid                 Auto-route pure JS/TS (& fast happy-dom React) vs heavy lane
+  --hybrid                 Zero-config auto-discovery + fast/heavy lane routing
+  --explain                Dry-run hybrid routing breakdown without executing tests
   --no-hybrid-fallback     Disable automatic fallback of VM-incompatible files to heavy lane
   --hybrid-parallel        Run fast lane and heavy lane concurrently
   --no-fast-dom            Force DOM/React tests to heavy lane instead of fast V8 Isolate DOM lane
-  --heavy-runner <kind>    auto (default: vitest if installed else node:test) | vitest | node
+  --heavy-runner <kind>    auto (vitest/jest/node:test) | vitest | jest | node
   --heavy-pattern <glob>   Force matching files into heavy lane (repeatable)
   --fast-pattern <glob>    Force matching files into fast lane (repeatable)
-  --transpiler <mode>      native (default) | auto (host esbuild for JSX/TSX) | esbuild
+  --transpiler <mode>      native (default) | auto (host esbuild/swc for JSX/TSX) | esbuild | swc
   --jsx-import-source <p>  JSX import source when transpiling .tsx/.jsx (e.g. react, hono/jsx)
 
 Always-On Dedicated Daemon & Remote Offload Options:
@@ -293,15 +315,18 @@ Always-On Dedicated Daemon & Remote Offload Options:
   --full                   Client: force full target suite even when --changed is passed
   --auto-start             Client: automatically boot background daemon if not running
 
-Execution & Reporting Options:
+Execution, Coverage & Reporting Options:
   --grep, -g <pattern>     Run only tests matching regex pattern
   --bail                   Stop dispatching remaining files after first failure
   --repeat <n>             Repeat discovered test files N times
   --shard <idx/total>      Run deterministic shard (e.g. --shard 1/4)
-  --coverage               Collect precise V8 Inspector block/line/function coverage
+  --coverage               Unified V8 (SourceMap v3) + heavy-lane LCOV coverage
+  --coverage-lines <pct>   Fail run if line coverage is below threshold (0-100)
+  --coverage-functions <p> Fail run if function coverage is below threshold (0-100)
+  --coverage-branches <p>  Fail run if branch coverage is below threshold (0-100)
   --reporter <type>        spec (default) | tap | json | junit | html
   --report-file <path>     Write formatted report to file (or JUnit XML / HTML telemetry)
-  --watch, -w              Keep V8 Isolate Pool warm and re-run impacted files on save
+  --watch, -w              Keep V8 Isolate Pool (+ pooled jsdom) warm and re-run impacted files on save
   --verbose                Show every individual test line & captured console output
   --help, -h               Show this help message
 `);
@@ -363,6 +388,16 @@ function renderReport(result, opts) {
   }
 }
 
+async function handleDoctorCommand(targets, opts, { explain = false } = {}) {
+  const report = await diagnoseProject(targets, opts);
+  if (opts.json || opts.reporter === 'json') {
+    process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+  } else {
+    process.stdout.write(formatDoctorReport(report, { verbose: Boolean(opts.verbose), explain }));
+  }
+  process.exit(report.ok ? 0 : 1);
+}
+
 async function handleDaemonCommand(subArgs, opts) {
   const action = subArgs[0] || 'status';
   const config = await loadConfig(opts);
@@ -384,7 +419,7 @@ async function handleDaemonCommand(subArgs, opts) {
     });
     const addr = daemon.listeningAddress;
     console.log(
-      `[edge-test daemon] Warm V8 Isolate Pool ready (pid=${process.pid}, isolates=${config.isolates}, hybrid=${config.hybrid}, auth=${Boolean(config.daemonToken)}) listening on ${
+      `[edge-test daemon] Warm V8 Isolate Pool ready (pid=${process.pid}, isolates=${config.isolates}, env=${config.environment}, hybrid=${config.hybrid}, auth=${Boolean(config.daemonToken)}) listening on ${
         addr.kind === 'tcp' ? `http://${addr.host}:${addr.port}` : addr.socketPath
       }`
     );
@@ -446,6 +481,8 @@ async function handleClientCommand(targets, opts) {
       since: opts.since || null,
       full: Boolean(opts.full),
       hybrid: opts.hybrid,
+      hybridParallel: opts.hybridParallel,
+      coverage: opts.coverage,
       grep: opts.grep,
       bail: opts.bail,
       repeat: opts.repeat,
@@ -459,65 +496,18 @@ async function handleClientCommand(targets, opts) {
   process.exit(result.ok ? 0 : 1);
 }
 
-async function runWatchMode(targets, opts) {
-  const runner = await createEdgeRunner(opts);
-  await runner.start();
-
-  console.log('\n[edge-test watch] Warm V8 Isolate Pool ready. Running initial suite...');
-  let initial = await runner.run(targets);
-  renderReport(initial, opts);
-
-  let debounceTimer = null;
-  const changedPaths = new Set();
-  let running = false;
-
-  const watcher = fs.watch(runner.config.rootDir, { recursive: true }, (_, filename) => {
-    if (!filename) return;
-    if (filename.includes('node_modules') || filename.includes('.edge-test-cache') || filename.includes('.git')) {
-      return;
-    }
-    changedPaths.add(path.resolve(runner.config.rootDir, filename));
-    if (debounceTimer) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(async () => {
-      if (running) return;
-      running = true;
-      const batch = Array.from(changedPaths);
-      changedPaths.clear();
-      runner.invalidateFiles(batch);
-
-      const impacted = new Set();
-      for (const p of batch) {
-        for (const t of runner.getImpactedTestFiles(p)) impacted.add(t);
-      }
-
-      const nextTargets = impacted.size > 0 ? Array.from(impacted) : targets;
-      console.log(
-        `\n[edge-test watch] Change detected -> re-running ${
-          impacted.size > 0 ? `${impacted.size} impacted file(s)` : 'all files'
-        } in warm V8 isolates...`
-      );
-      try {
-        const res = await runner.run(nextTargets);
-        renderReport(res, opts);
-      } catch (err) {
-        console.error('[edge-test watch] Error:', err);
-      } finally {
-        running = false;
-      }
-    }, 80);
-  });
-
-  const shutdown = async () => {
-    watcher.close();
-    await runner.close();
-    process.exit(0);
-  };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
-}
-
 async function main() {
   const rawArgs = process.argv.slice(2);
+  if (rawArgs[0] === 'doctor') {
+    const { targets, opts } = parseArgs(rawArgs.slice(1));
+    if (opts.help) {
+      printHelp();
+      process.exit(0);
+    }
+    await handleDoctorCommand(targets, opts, { explain: false });
+    return;
+  }
+
   if (rawArgs[0] === 'daemon') {
     const { targets, opts } = parseArgs(rawArgs.slice(1));
     if (opts.help) {
@@ -549,8 +539,13 @@ async function main() {
     process.exit(0);
   }
 
+  if (opts.explain) {
+    await handleDoctorCommand(targets, opts, { explain: true });
+    return;
+  }
+
   if (opts.watch) {
-    await runWatchMode(targets, opts);
+    await startWatchMode(targets, opts, { renderReport });
     return;
   }
 

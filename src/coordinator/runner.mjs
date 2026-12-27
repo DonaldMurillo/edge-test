@@ -4,7 +4,7 @@ import { loadConfig } from '../config.mjs';
 import { discoverTestFiles } from '../discovery.mjs';
 import { IsolatePool } from './isolate-pool.mjs';
 import { EdgeTelemetry } from './telemetry.mjs';
-import { aggregateCoverage } from './coverage.mjs';
+import { aggregateCoverage, checkCoverageThresholds } from './coverage.mjs';
 
 /**
  * Persistent EdgeRunner controller:
@@ -111,15 +111,24 @@ export class EdgeRunner {
         });
       }
 
+      const thresholdResult =
+        this.config.coverage && !runOverrides?._skipThresholds
+          ? checkCoverageThresholds(coverage, this.config.coverageThresholds)
+          : null;
+
       const telemetry = this.telemetry.finish();
       const summary = summarizeResults(fileResults);
 
       return {
-        ok: summary.failedTests === 0 && summary.failedFiles === 0,
+        ok:
+          summary.failedTests === 0 &&
+          summary.failedFiles === 0 &&
+          (!thresholdResult || thresholdResult.ok),
         summary,
         files: fileResults,
         telemetry,
         coverage,
+        ...(thresholdResult && thresholdResult.thresholds ? { coverageThresholds: thresholdResult } : {}),
         config: this.config,
       };
     } finally {

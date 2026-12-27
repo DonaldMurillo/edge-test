@@ -33,7 +33,7 @@ Zero npm dependencies · Warm `v8::Isolate` pools · Sub-ms `v8::Context` realms
 - [How the Architecture Works](#how-the-architecture-works)
 - [Benchmarks (16 Real Open-Source Repos)](#benchmarks-16-real-open-source-repos)
 - [Hybrid Auto-Router (`--hybrid`) & Zero-Config Auto-Discovery](#hybrid-auto-router---hybrid--zero-config-auto-discovery)
-- [Always-On Warm Daemon & Remote Offloading (`--remote`)](#always-on-warm-daemon--remote-offloading---remote)
+- [Always-On Warm Daemon, `--watch` & Remote Offloading (`--remote`)](#always-on-warm-daemon---watch--remote-offloading---remote)
 - [Writing Tests & Inline Directives](#writing-tests--inline-directives)
 - [CLI Reference & Programmatic API](#cli-reference--programmatic-api)
 - [Deployment, Security & CI/CD](#deployment-security--cicd)
@@ -281,16 +281,17 @@ Real repositories rarely consist of 100% pure JS/TS — and developers shouldn't
 - **Fast Lane (`edge-test` warm V8 Isolate pool)**: pure JS/TS unit & logic tests, `.tsx`/`.jsx` (via host `esbuild`/`@swc/core`), and React Component/DOM integration tests using **warm-pooled `jsdom` or `happy-dom`** (`fast:dom-isolate`, ~2–3 ms per-file DOM reset; opt out with `--no-fast-dom`).
 - **Heavy Lane (auto-detected `vitest`, `jest`, or `node --test`)**: files that hit true bundler or spec boundaries — Babel macros (`*.macro`), custom Vite virtual modules/asset imports (`?raw`, `?inline`, custom plugin prefixes), raw JSX inside `.js` files, hoisted factory `vi.mock`/`jest.mock`, Vitest Browser Mode, `.vue`/`.svelte`, `playwright`, `proxyquire`, `vi.hoisted`, or explicit `// @edge-lane heavy` directives.
 - **Dynamic Auto-Fallback**: unexpected compatibility errors in the fast lane automatically re-run in the heavy lane and are memoized in `.edge-test-cache/hybrid-heavy-cache.json` so subsequent runs skip retries.
-- **Zero-Dep SourceMap v3 Coverage (`--coverage`)**: transpiled `.tsx`/`.jsx`/`.ts` files are remapped back to original 1-based source lines via a built-in zero-dependency VLQ SourceMap v3 decoder (verified on `react-hook-form`'s `controller.test.tsx`: all 95 transpiled source files remapped with exact original line coverage & `lcov.info`).
+- **Unified Hybrid Coverage (`--coverage`) & CI Thresholds**: merges fast-lane V8 Precise Coverage (with zero-dependency SourceMap v3 VLQ remapping for `.tsx`/`.jsx`/`.ts`) and heavy-lane Vitest/Jest LCOV (`@vitest/coverage-v8`/`istanbul` or built-in Jest coverage) into **one unified `coverage/lcov.info` & summary**, with CI gate flags `--coverage-lines`, `--coverage-functions`, and `--coverage-branches`.
+- **Instant Dry-Run Diagnostics (`edge-test doctor` / `--hybrid --explain`)**: inspects auto-discovered config, host transpiler/DOM/heavy-runner/coverage capabilities, and exact per-file fast-vs-heavy routing reasons without executing any tests.
 
 **Zero-Config `--hybrid --hybrid-parallel` Drop-In Results (zero `targets`, `alias`, `setupFiles`, or `environment` flags passed):**
 
-| Repo (Existing Config Auto-Discovered) | Native Baseline | Auto-Split (Fast / Heavy) | `edge-test --hybrid` (Hybrid Wall / Total) | Speedup | Test Parity |
-|---|---:|---|---:|---:|---:|
+| Repo (Existing Config Auto-Discovered) | Native Baseline | Auto-Split (Fast / Heavy) | `edge-test --hybrid` (Hybrid Wall / Total) | Speedup | Test Parity & Unified Coverage |
+|---|---:|---|---:|---:|---|
 | **`juliencrn/usehooks-ts`** *(Vitest `jsdom`)* | 16.60 s | **29 fast** (`dom-isolate`) / 0 heavy | **3.39 s / 4.80 s** | **3.46×–4.90×** | **158 / 164 (96.3%)** |
-| **`pmndrs/zustand` + `--coverage`** *(Vitest + `tsconfig`)* | 9.76 s | **13 fast** / 1 heavy (`vitest`) | **4.42 s / 6.35 s** *(95.3% line cov)* | **1.54×–2.21×** | **263 / 298 (88.3%)** |
-| **`pmndrs/valtio`** *(Vitest + `tsconfig` + `compiler:` plugin)* | 33.91 s | **45 fast** / 4 heavy (`vitest`) | **17.29 s / 20.00 s** | **1.70×–1.96×** | **1,029 / 1,035 (99.4%)** |
-| **`downshift-js/downshift`** *(Jest + Babel `is.macro`)* | 22.56 s | **25 fast** (4.53 s) / 60 heavy (`jest`) | 26.92 s *(Run 1; 24 memoized fallbacks)* | 0.84× *(Run 1)* | **968 / 968 (100.0%)** |
+| **`pmndrs/zustand` + `--coverage`** *(Vitest + `tsconfig`)* | 9.76 s | **13 fast** / 1 heavy (`vitest`) | **4.42 s / 6.35 s** | **1.54×–2.21×** | **263 / 298 (88.3%)** · 95.3% line cov |
+| **`pmndrs/valtio` + `--coverage`** *(Vitest + `tsconfig` + `compiler:`)* | 33.91 s | **45 fast** / 4 heavy (`vitest`) | **17.29 s** *(21.77 s w/ unified cov)* | **1.56×–1.96×** | **1,029 / 1,035 (99.4%)** · **91.8% lines / 98.1% funcs** (`fast+heavy:vitest` LCOV) |
+| **`downshift-js/downshift` + `--coverage`** *(Jest + Babel `is.macro`)* | 22.56 s | **25 fast** (3.81 s) / 60 heavy (`jest`) | 26.65 s *(w/ unified cov)* | 0.85× | **968 / 968 (100.0%)** · **84 files merged** (`fast+heavy:jest` LCOV) |
 
 **Measured on `vuejs/core` (131 mixed files: 120 pure-Node + 11 `@vitest-environment jsdom`):**
 
@@ -302,11 +303,11 @@ Real repositories rarely consist of 100% pure JS/TS — and developers shouldn't
 
 ---
 
-## Always-On Warm Daemon & Remote Offloading (`--remote`)
+## Always-On Warm Daemon, `--watch` & Remote Offloading (`--remote`)
 
-Keep a dedicated warm V8 Isolate pool, L1 bytecode cache, and live reverse-dependency graph running continuously—with background **Cloudflare-style rolling isolate rotation** so memory stays flat over days/weeks.
+Keep a dedicated warm V8 Isolate pool (including pooled `jsdom`/`happy-dom` and `--hybrid` dual-lane reverse-dependency tracking), L1 bytecode cache, and live reverse-dependency graph running continuously—with background **Cloudflare-style rolling isolate rotation** and interactive `--watch --hybrid` (`[a]` all, `[f]` failed, `[r]` rerun, `[q]` quit).
 
-**Measured on `date-fns/pkgs/core` (245 files · 3,136 tests · 568 tracked module nodes):**
+**Measured on `date-fns/pkgs/core` (245 pure TS files · 3,136 tests · 568 tracked module nodes):**
 
 | Operation | Impacted Scope | Wall Time | vs. Cold Vitest (`20.07 s`) |
 |---|---|---:|---:|
@@ -316,6 +317,15 @@ Keep a dedicated warm V8 Isolate pool, L1 bytecode cache, and live reverse-depen
 | **Mid-Level Edit** (`src/addDays/index.ts`) | 35 files · 873 tests | **371.2 ms** | **54× faster** |
 | **Shared-Core Edit** (`src/toDate/index.ts`) | 201 files · 2,798 tests | **1.20 s** | **16.8× faster** |
 | **Rolling Isolate Recycle** (4 slots live) | All 4 isolates swapped | **611 ms** | Next leaf run: **101.4 ms** |
+
+**Measured on `juliencrn/usehooks-ts` (29 React `jsdom` hook suites · zero-config `--hybrid` warm daemon):**
+
+| Operation | Impacted Scope | Wall Time | vs. Cold Vitest (`16.60 s`) |
+|---|---|---:|---:|
+| **Daemon Cold Boot** | Warm V8 + pooled `jsdom` | **184.3 ms** | — |
+| **Warm Full Suite** | 29 React `jsdom` files · 158 tests | **3.08 s** | **5.38× faster** |
+| **Edit `useCounter/index.ts`** | 1 file · 10 tests (`0 heavy`) | **86.5 ms** | **192× faster** |
+| **Edit `useToggle/useToggle.ts`** | 1 file · 4 tests (`0 heavy`) | **55.3 ms** | **300× faster** |
 
 ### Local → Deployed Remote CoW Offloading
 
@@ -380,6 +390,7 @@ describe('Order Service', () => {
 ```text
 Usage:
   edge-test [paths...] [options]
+  edge-test doctor [paths...] [--json] [--verbose]
   edge-test daemon <start|status|ready|metrics|stop|recycle> [options]
   edge-test client [paths...] [--remote <url>] [--changed|--changed-file <f>|--since <ref>|--auto-start]
 
@@ -399,6 +410,7 @@ Isolate & Sandbox:
 
 Hybrid & Transpiler:
   --hybrid                 Zero-config auto-discovery + fast/heavy lane routing
+  --explain                Dry-run hybrid routing breakdown without executing tests
   --hybrid-parallel        Run fast lane and heavy lane concurrently
   --heavy-runner <kind>    auto (vitest/jest/node:test) | vitest | jest | node
   --transpiler <mode>      native (default) | auto | esbuild | swc
@@ -416,15 +428,18 @@ Daemon & Remote Offloading:
   --foreground             Run daemon in foreground (Docker / systemd / Cloud Run / GKE)
   --changed / --since <r>  Run only tests impacted by working-tree or git diff changes
 
-Execution & Reporting:
+Execution, Coverage & Reporting:
   --grep, -g <pattern>     Filter tests by regex
   --bail                   Stop after first failure
   --repeat <n>             Repeat discovered files N times
   --shard <idx/total>      Deterministic sharding (e.g. --shard 1/4)
-  --coverage               V8 Inspector coverage with zero-dep SourceMap v3 & LCOV
+  --coverage               Unified V8 (SourceMap v3) + heavy-lane LCOV coverage
+  --coverage-lines <pct>   Fail run if line coverage is below threshold (0-100)
+  --coverage-functions <p> Fail run if function coverage is below threshold (0-100)
+  --coverage-branches <p>  Fail run if branch coverage is below threshold (0-100)
   --reporter <type>        spec (default) | tap | json | junit | html
   --report-file <path>     Write report output to file
-  --watch, -w              Warm-pool watch mode with reverse-dep invalidation
+  --watch, -w              Warm-pool (+ pooled jsdom) watch mode with reverse-dep invalidation
 ```
 
 </details>

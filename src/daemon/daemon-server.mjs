@@ -12,6 +12,20 @@ const FULL_INVALIDATION_BASENAMES = new Set([
   'pnpm-lock.yaml',
   'yarn.lock',
   'tsconfig.json',
+  'jsconfig.json',
+  'vitest.config.ts',
+  'vitest.config.mts',
+  'vitest.config.js',
+  'vitest.config.mjs',
+  'vite.config.ts',
+  'vite.config.mts',
+  'vite.config.js',
+  'vite.config.mjs',
+  'jest.config.js',
+  'jest.config.cjs',
+  'jest.config.mjs',
+  'jest.config.ts',
+  'jest.config.json',
   'edge-test.config.mjs',
   'edge-test.config.js',
   'edge-test.config.json',
@@ -378,6 +392,8 @@ export class EdgeDaemonServer {
       since,
       full: Boolean(payload.full),
       hybrid: typeof payload.hybrid === 'boolean' ? payload.hybrid : undefined,
+      hybridParallel: typeof payload.hybridParallel === 'boolean' ? payload.hybridParallel : undefined,
+      coverage: typeof payload.coverage === 'boolean' ? payload.coverage : undefined,
       grep: payload.grep !== undefined ? payload.grep : undefined,
       bail: payload.bail !== undefined ? Boolean(payload.bail) : undefined,
       repeat: payload.repeat !== undefined ? Number(payload.repeat) : undefined,
@@ -390,9 +406,17 @@ export class EdgeDaemonServer {
     const runSeq = ++this.stats.totalRuns;
     const { targets, full, overlay } = req;
     const prevHybrid = this.runner.config.hybrid;
+    const prevHybridParallel = this.runner.config.hybridParallel;
+    const prevCoverage = this.runner.config.coverage;
 
     if (typeof req.hybrid === 'boolean') {
       this.runner.config.hybrid = req.hybrid;
+    }
+    if (typeof req.hybridParallel === 'boolean') {
+      this.runner.config.hybridParallel = req.hybridParallel;
+    }
+    if (typeof req.coverage === 'boolean') {
+      this.runner.config.coverage = req.coverage;
     }
 
     if (overlay) {
@@ -523,6 +547,8 @@ export class EdgeDaemonServer {
       };
     } finally {
       this.runner.config.hybrid = prevHybrid;
+      this.runner.config.hybridParallel = prevHybridParallel;
+      this.runner.config.coverage = prevCoverage;
     }
   }
 
@@ -553,6 +579,8 @@ export class EdgeDaemonServer {
       maxQueue: this.maxQueue,
       stats: { ...this.stats },
       hybridEnabled: Boolean(this.config.hybrid),
+      environment: this.config.environment || 'node',
+      autoConfigSources: this.config._autoConfigSources || [],
       transpiler: this.config.transpiler || 'native',
       memoryMb: {
         rss: Number((mem.rss / (1024 * 1024)).toFixed(1)),

@@ -183,10 +183,20 @@ export function formatSpecReport(runResult, { verbose = false } = {}) {
     );
   }
 
-  // Precise V8 Coverage Table
+  // Precise V8 / Unified Hybrid Coverage Table
   if (coverage && coverage.files.length > 0) {
+    const lanes = Array.isArray(coverage.lanes) && coverage.lanes.length > 0 ? coverage.lanes : ['fast'];
+    const isUnified = lanes.length > 1;
+    const covTitle = isUnified
+      ? `Unified Hybrid Coverage (${lanes.join(' + ')})`
+      : lanes[0] !== 'fast'
+        ? `Coverage (${lanes[0]})`
+        : 'V8 Precise Coverage';
     lines.push('');
-    lines.push(` ${c.bold}${c.cyan}V8 Precise Coverage${c.reset}`);
+    lines.push(` ${c.bold}${c.cyan}${covTitle}${c.reset}`);
+    if (runResult.hybrid?.heavyCoverageNote) {
+      lines.push(`   ${c.yellow}⚠ ${runResult.hybrid.heavyCoverageNote}${c.reset}`);
+    }
     lines.push(`   ${'File'.padEnd(42)} ${'Lines'.padStart(8)} ${'Funcs'.padStart(8)} ${'Branch'.padStart(8)}  Uncovered`);
     lines.push(`   ${c.gray}${'─'.repeat(74)}${c.reset}`);
     for (const f of coverage.files) {
@@ -204,6 +214,14 @@ export function formatSpecReport(runResult, { verbose = false } = {}) {
     lines.push(
       `   ${c.bold}${'All files'.padEnd(42)}${c.reset} ${colorPct(s.lines.pct)} ${colorPct(s.functions.pct)} ${colorPct(s.branches.pct)}`
     );
+  }
+
+  if (runResult.coverageThresholds && !runResult.coverageThresholds.ok) {
+    lines.push('');
+    lines.push(` ${c.bold}${c.red}Coverage Thresholds Failed${c.reset}`);
+    for (const fail of runResult.coverageThresholds.failures || []) {
+      lines.push(`   ${c.red}✖ ${fail.message}${c.reset}`);
+    }
   }
 
   lines.push(`${c.gray}${'─'.repeat(78)}${c.reset}`);

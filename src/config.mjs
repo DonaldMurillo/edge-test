@@ -86,6 +86,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   shard: null, // e.g. { index: 1, total: 4 }
   coverage: false,
   coverageDir: 'coverage',
+  coverageThresholds: { lines: null, functions: null, branches: null },
   watch: false,
   reporter: 'spec', // 'spec' | 'tap' | 'json' | 'junit' | 'html'
   reportFile: null,
@@ -150,8 +151,19 @@ export async function loadConfig(overrides = {}) {
       ...(fileConfig.alias || {}),
       ...(cleanOverrides.alias || {}),
     },
+    coverageThresholds: {
+      ...DEFAULT_CONFIG.coverageThresholds,
+      ...(fileConfig.coverageThresholds || {}),
+      ...(cleanOverrides.coverageThresholds || {}),
+    },
     rootDir,
   };
+  if (
+    merged.coverageThresholds &&
+    Object.values(merged.coverageThresholds).some((v) => typeof v === 'number' && Number.isFinite(v) && v > 0)
+  ) {
+    merged.coverage = true;
+  }
   if (autoDetected) {
     merged._autoConfigSources = autoDetected.sources;
   }

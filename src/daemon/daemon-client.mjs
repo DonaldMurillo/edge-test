@@ -304,6 +304,11 @@ export async function ensureDaemonStarted(config, { waitMs = 6000 } = {}) {
     args.push(`--daemon-socket=${config.daemonSocket}`);
   }
   if (config.hybrid) args.push('--hybrid');
+  if (config.hybridParallel) args.push('--hybrid-parallel');
+  if (config.fastDom === false) args.push('--no-fast-dom');
+  if (config.hybridFallback === false) args.push('--no-hybrid-fallback');
+  if (config.heavyRunner && config.heavyRunner !== 'auto') args.push(`--heavy-runner=${config.heavyRunner}`);
+  if (config.coverage) args.push('--coverage');
   if (config.environment && config.environment !== 'node') args.push(`--env=${config.environment}`);
   if (config.baseUrl && config.baseUrl !== 'http://localhost:3000') args.push(`--base-url=${config.baseUrl}`);
   if (config.transpiler && config.transpiler !== 'native') args.push(`--transpiler=${config.transpiler}`);
