@@ -562,19 +562,75 @@ function makeMatchers(received, isNot = false, customMatchers = null, snapshotCo
       const calls = getMockCalls(received);
       const entry = calls[calls.length - 1];
       const last = Array.isArray(entry) ? entry : entry?.args;
-      assertCond(deepEqual(last, expectedArgs, false), `Expected last call to be ${fmt(expectedArgs)}, received ${fmt(last)}`, {
+      assertCond(deepEqual(last, expectedArgs, false), () => `Expected last call to be ${fmt(expectedArgs)}, received ${fmt(last)}`, {
         expected: expectedArgs,
         actual: last,
         operator: 'toHaveBeenLastCalledWith',
       });
     },
+    lastCalledWith(...expectedArgs) {
+      return matchers.toHaveBeenLastCalledWith(...expectedArgs);
+    },
+    nthCalledWith(nth, ...expectedArgs) {
+      return matchers.toHaveBeenNthCalledWith(nth, ...expectedArgs);
+    },
+    toHaveReturned() {
+      getMockCalls(received);
+      const results = received.mock.results || [];
+      const count = results.filter((r) => r.type === 'return').length;
+      assertCond(count > 0, `Expected mock to have returned at least once`, {
+        actual: count,
+        operator: 'toHaveReturned',
+      });
+    },
+    toReturn() {
+      return matchers.toHaveReturned();
+    },
+    toHaveReturnedTimes(n) {
+      getMockCalls(received);
+      const results = received.mock.results || [];
+      const count = results.filter((r) => r.type === 'return').length;
+      assertCond(count === n, `Expected mock to have returned ${n} times, but returned ${count} times`, {
+        expected: n,
+        actual: count,
+        operator: 'toHaveReturnedTimes',
+      });
+    },
+    toReturnTimes(n) {
+      return matchers.toHaveReturnedTimes(n);
+    },
     toHaveReturnedWith(expectedVal) {
       getMockCalls(received);
       const results = received.mock.results || [];
       const pass = results.some((r) => r.type === 'return' && deepEqual(r.value, expectedVal, false));
-      assertCond(pass, `Expected mock to have returned ${fmt(expectedVal)}`, {
+      assertCond(pass, () => `Expected mock to have returned ${fmt(expectedVal)}`, {
         expected: expectedVal,
         operator: 'toHaveReturnedWith',
+      });
+    },
+    toReturnWith(expectedVal) {
+      return matchers.toHaveReturnedWith(expectedVal);
+    },
+    toHaveLastReturnedWith(expectedVal) {
+      getMockCalls(received);
+      const results = received.mock.results || [];
+      const last = results[results.length - 1];
+      const pass = Boolean(last && last.type === 'return' && deepEqual(last.value, expectedVal, false));
+      assertCond(pass, () => `Expected last return value to be ${fmt(expectedVal)}, received ${fmt(last?.value)}`, {
+        expected: expectedVal,
+        actual: last?.value,
+        operator: 'toHaveLastReturnedWith',
+      });
+    },
+    toHaveNthReturnedWith(nth, expectedVal) {
+      getMockCalls(received);
+      const results = received.mock.results || [];
+      const entry = results[nth - 1];
+      const pass = Boolean(entry && entry.type === 'return' && deepEqual(entry.value, expectedVal, false));
+      assertCond(pass, () => `Expected return #${nth} to be ${fmt(expectedVal)}, received ${fmt(entry?.value)}`, {
+        expected: expectedVal,
+        actual: entry?.value,
+        operator: 'toHaveNthReturnedWith',
       });
     },
     toMatchInlineSnapshot(expectedSnap) {

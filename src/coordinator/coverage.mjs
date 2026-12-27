@@ -31,7 +31,7 @@ export function aggregateCoverage(rawScripts, { rootDir, excludeTests = true } =
     const resolved = path.resolve(filePath);
     if (!resolved.startsWith(absRoot + path.sep)) continue;
     if (resolved.includes(`${path.sep}node_modules${path.sep}`)) continue;
-    if (excludeTests && /\.(test|spec)\.(mjs|cjs|js|mts|cts|ts)$/.test(resolved)) continue;
+    if (excludeTests && /\.(test|spec)\.(mjs|cjs|js|jsx|mts|cts|ts|tsx)$/.test(resolved)) continue;
     if (!fs.existsSync(resolved)) continue;
 
     if (!byFile.has(resolved)) byFile.set(resolved, []);
@@ -110,6 +110,7 @@ export function aggregateCoverage(rawScripts, { rootDir, excludeTests = true } =
     let fileLinesTotal = 0;
     let fileLinesCovered = 0;
     const uncoveredLineNums = [];
+    const lineHitPairs = [];
 
     for (let ln = 1; ln <= totalLineCount; ln += 1) {
       if (!lineHit.has(ln)) continue;
@@ -118,7 +119,9 @@ export function aggregateCoverage(rawScripts, { rootDir, excludeTests = true } =
         continue;
       }
       fileLinesTotal += 1;
-      if (lineHit.get(ln) > 0) {
+      const hits = lineHit.get(ln);
+      lineHitPairs.push([ln, hits]);
+      if (hits > 0) {
         fileLinesCovered += 1;
       } else {
         uncoveredLineNums.push(ln);
@@ -137,7 +140,7 @@ export function aggregateCoverage(rawScripts, { rootDir, excludeTests = true } =
     totalBranches += fileBranchesTotal;
     coveredBranches += fileBranchesCovered;
 
-    files.push({
+    const entry = {
       file: path.relative(absRoot, filePath),
       filePath,
       lines: {
@@ -156,7 +159,9 @@ export function aggregateCoverage(rawScripts, { rootDir, excludeTests = true } =
         pct: pct(fileBranchesCovered, fileBranchesTotal),
       },
       uncoveredLines: compressRanges(uncoveredLineNums),
-    });
+    };
+    Object.defineProperty(entry, '_lineHits', { value: lineHitPairs, enumerable: false });
+    files.push(entry);
   }
 
   return {
@@ -168,6 +173,30 @@ export function aggregateCoverage(rawScripts, { rootDir, excludeTests = true } =
     },
     files,
   };
+}
+
+/**
+ * Format an aggregated V8 coverage report as standard LCOV (`lcov.info`)
+ * compatible with Codecov, Coveralls, SonarQube, and IDE coverage gutters.
+ */
+export function formatLcovReport(coverage) {
+  if (!coverage?.files) return '';
+  const out = [];
+  for (const f of coverage.files) {
+    out.push('TN:');
+    out.push(`SF:${f.file}`);
+    out.push(`FNF:${f.functions?.total || 0}`);
+    out.push(`FNH:${f.functions?.covered || 0}`);
+    for (const [ln, hits] of f._lineHits || []) {
+      out.push(`DA:${ln},${hits}`);
+    }
+    out.push(`LF:${f.lines?.total || 0}`);
+    out.push(`LH:${f.lines?.covered || 0}`);
+    out.push(`BRF:${f.branches?.total || 0}`);
+    out.push(`BRH:${f.branches?.covered || 0}`);
+    out.push('end_of_record');
+  }
+  return out.join('\n') + (out.length > 0 ? '\n' : '');
 }
 
 function computeLineStarts(source) {

@@ -446,6 +446,17 @@ async function runInFreshContext({
       loader.moduleMocks = savedMocks;
     }
   };
+  harness.onImportActual = async (spec) => {
+    const savedMocks = new Map(loader.moduleMocks);
+    loader.moduleMocks.clear();
+    try {
+      const resolved = loader.resolveAbsolute(spec, filePath);
+      if (resolved) return await loader.loadEntry(resolved);
+      return loader.createRequire(filePath)(spec);
+    } finally {
+      loader.moduleMocks = savedMocks;
+    }
+  };
   harness.onIsolateModules = (fn) => {
     const prevEsm = new Map(loader.esmCache);
     const prevCjs = new Map(loader.cjsCache);

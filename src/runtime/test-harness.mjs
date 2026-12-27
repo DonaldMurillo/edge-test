@@ -328,6 +328,7 @@ export class TestHarness {
         resetAllMocks: harness.mockRegistry.resetAll,
         resetModules: () => harness.onResetModules?.(),
         requireActual: (spec) => harness.onRequireActual?.(spec),
+        importActual: (spec) => harness.onImportActual?.(spec),
         isolateModules: (fn) => (harness.onIsolateModules ? harness.onIsolateModules(fn) : fn()),
         isolateModulesAsync: async (fn) =>
           harness.onIsolateModulesAsync ? harness.onIsolateModulesAsync(fn) : fn(),

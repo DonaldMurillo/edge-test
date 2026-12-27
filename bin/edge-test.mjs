@@ -18,6 +18,7 @@ import { formatTapReport } from '../src/reporters/tap-reporter.mjs';
 import { formatJsonReport } from '../src/reporters/json-reporter.mjs';
 import { formatJunitReport } from '../src/reporters/junit-reporter.mjs';
 import { formatHtmlReport } from '../src/reporters/html-reporter.mjs';
+import { formatLcovReport } from '../src/coordinator/coverage.mjs';
 
 function parseArgs(argv) {
   const targets = [];
@@ -344,6 +345,21 @@ function renderReport(result, opts) {
     }
   } else {
     process.stdout.write(output);
+  }
+
+  if (result?.coverage && opts.coverage !== false) {
+    try {
+      const covDir = path.resolve(result.config?.rootDir || process.cwd(), result.config?.coverageDir || 'coverage');
+      fs.mkdirSync(covDir, { recursive: true });
+      fs.writeFileSync(path.join(covDir, 'lcov.info'), formatLcovReport(result.coverage), 'utf8');
+      fs.writeFileSync(
+        path.join(covDir, 'coverage-summary.json'),
+        JSON.stringify(result.coverage, null, 2),
+        'utf8'
+      );
+    } catch {
+      // ignore non-writable coverageDir
+    }
   }
 }
 

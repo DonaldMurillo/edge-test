@@ -259,6 +259,19 @@ Tested directly against each project's unmodified `jsdom` + `@testing-library/re
 
 > **Honest takeaway on real-world React repos:** With warm-isolate pooled `jsdom` reset (`~2–3 ms` per file vs `~150–300 ms` fresh `new JSDOM()`), stateless vendor CJS caching, and React 19 `act()`-compatible fake timers, `edge-test` passes **4,929 / 5,149 tests (95.7%)** across 5 flagship React repos and beats Vitest/Jest by **1.71×–3.14×** on 4 of 6 `jsdom` suites (**51.47 s vs 119.07 s combined**). On `happy-dom` React suites it reaches **5.4×–6.1×** (**81×** warm incremental). The remaining ceiling on massive 138-file Jest UI suites like `react-hook-form` is re-evaluating stateful `react`/`react-dom`/`scheduler` CJS per isolated realm plus immutable native ESM `spyOn` / hoisted factory `jest.mock` — use `--hybrid` to route those specific files to Jest/Vitest.
 
+#### Blind 6-Repo Gauntlet + V8 `--coverage` (Unseen Open-Source Repos · 258 Files)
+
+Thrown completely blind at 6 additional repos spanning React state, browser DOM hooks, data grids, headless forms, and accessible UI widgets ([`benchmarks/blind-6-gauntlet.mjs`](./benchmarks/blind-6-gauntlet.mjs)):
+
+| Unseen Repo / Suite | Files | Native Baseline | `edge-test` (L2) | Speedup | Test Parity | V8 `--coverage` / Boundary Notes |
+|---|---:|---:|---:|---:|---:|---|
+| **`TanStack/form-core`** | 11 | 8.18 s *(Vitest+cov)* | **1.15 s** | **7.12×** | **410 / 440 (93.2%)** | `--coverage`: **1.42 s (5.76×)** · 90.2% funcs / 85.8% br / 38.8 KB `lcov.info` |
+| **`juliencrn/usehooks-ts`** | 29 | 16.60 s *(Vitest `jsdom`)* | **2.54 s** | **6.53×** | **158 / 164 (96.3%)** | 27/29 files pass blind (`useLocalStorage` / `useSessionStorage` edge) |
+| **`TanStack/table-core`** | 85 | 43.55 s *(Vitest `jsdom`)* | **10.09 s** | **4.31×** | **1,718 / 1,721 (99.8%)** | 83/85 files pass blind; Vitest spent 88.5 s creating `jsdom` 85 times |
+| **`pmndrs/zustand`** | 14 | 9.76 s *(Vitest `jsdom`)* | **2.47 s** | **3.95×** | **260 / 298 (87.2%)** | `--coverage`: **3.13 s (3.01×)** · 95.2% lines / 96.4% funcs / 13 KB `lcov.info` |
+| **`pmndrs/valtio`** | 49 | 33.91 s *(Vitest `jsdom`)* | **8.99 s** | **3.77×** | **971 / 982 (98.9%)** | 39/49 files (`compiler:*` custom Vite plugin -> use `--hybrid`: 1,034/1,035) |
+| **`downshift-js/downshift`** | 70 | 22.56 s *(Jest `jsdom`)* | 3.31 s *(19 loaded)* | *Babel wall* | **97 / 100 (97.0%)** *on loaded* | 29 files use Babel `is.macro`, 10 `.js` files contain raw JSX |
+
 ---
 
 ## Hybrid Auto-Router (`--hybrid`)

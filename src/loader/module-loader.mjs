@@ -410,6 +410,11 @@ export class IsolatedModuleLoader {
     return this.#getCompiledSource(filePath);
   }
 
+  resolveAbsolute(specifier, parentFilePath) {
+    const resolved = resolveSpecifier(specifier, parentFilePath, 'esm', this.alias, this.overlay);
+    return resolved.kind === 'file' ? resolved.filePath : null;
+  }
+
   instantiateMock(mockDef) {
     return this.#instantiateMock(mockDef);
   }
