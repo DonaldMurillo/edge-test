@@ -26,6 +26,9 @@ export class IsolatedModuleLoader {
     realm,
     bytecodeCache,
     sourceCache,
+    vendorPool = null,
+    mockRegistry = null,
+    envKind = 'node',
     virtualExports = {},
     alias = null,
     overlay = null,
@@ -36,6 +39,9 @@ export class IsolatedModuleLoader {
     this.realm = realm;
     this.bytecodeCache = bytecodeCache;
     this.sourceCache = sourceCache; // Shared across contexts inside this isolate: Map<filePath, { mtimeMs, size, modeKey, compiled }>
+    this.vendorPool = vendorPool;
+    this.mockRegistry = mockRegistry;
+    this.envKind = envKind || 'node';
     this.virtualExports = virtualExports;
     this.alias = alias;
     this.overlay = normalizeLoaderOverlay(overlay);
@@ -69,12 +75,16 @@ export class IsolatedModuleLoader {
    * Register a per-context module mock (cleared automatically when context ends).
    */
   registerMock(specifier, factoryOrExports, parentFilePath = null) {
-    this.moduleMocks.set(specifier, factoryOrExports);
+    const def =
+      factoryOrExports === undefined
+        ? { __edgeAutoMock: true, specifier, parentFilePath }
+        : factoryOrExports;
+    this.moduleMocks.set(specifier, def);
     if (parentFilePath && (specifier.startsWith('./') || specifier.startsWith('../') || specifier.startsWith('/'))) {
       try {
         const resolved = resolveSpecifier(specifier, parentFilePath, 'esm', this.alias, this.overlay);
         if (resolved.kind === 'file') {
-          this.moduleMocks.set(resolved.filePath, factoryOrExports);
+          this.moduleMocks.set(resolved.filePath, def);
           // Evict any previously cached instance in this context
           this.esmCache.delete(resolved.filePath);
           this.cjsCache.delete(resolved.filePath);
@@ -92,12 +102,83 @@ export class IsolatedModuleLoader {
   }
 
   /**
+   * Pre-register hoisted factory-less `jest.mock('./mod')` / `vi.mock('./mod')` calls before ESM linking.
+   */
+  #hoistAutoMocks(compiledCode, entryFilePath) {
+    if (!this.mockRegistry || !/(?:jest|vi)\.mock\s*\(/.test(compiledCode)) return;
+    const autoMockRe = /(?:^|[\n;])\s*(?:jest|vi)\.mock\(\s*['"]([^'"]+)['"]\s*\)\s*;?/g;
+    let m;
+    while ((m = autoMockRe.exec(compiledCode)) !== null) {
+      const spec = m[1];
+      if (!this.moduleMocks.has(spec)) {
+        this.registerMock(spec, undefined, entryFilePath);
+      }
+    }
+  }
+
+  async #buildAutoMockObject(specifier, referencingFilePath) {
+    const fnFactory = () => (this.mockRegistry ? this.mockRegistry.fn() : () => undefined);
+    const out = {};
+    try {
+      const resolved = resolveSpecifier(specifier, referencingFilePath, 'esm', this.alias, this.overlay);
+      if (resolved.kind === 'file') {
+        const compiled = this.#getCompiledSource(resolved.filePath);
+        if (compiled.format === 'cjs') {
+          const realVal = this.#loadCjsModule(resolved.filePath);
+          if (typeof realVal === 'function') {
+            const m = fnFactory();
+            out.default = m;
+            for (const k of Object.keys(realVal)) {
+              out[k] = typeof realVal[k] === 'function' ? fnFactory() : realVal[k];
+            }
+            return out;
+          }
+          if (realVal && typeof realVal === 'object') {
+            for (const [k, v] of Object.entries(realVal)) {
+              out[k] = typeof v === 'function' ? fnFactory() : v;
+            }
+            if (!('default' in out)) out.default = out;
+            return out;
+          }
+        } else if (compiled.format === 'esm') {
+          // Extract static export names quickly without evaluating side effects
+          const hasDefault = /\bexport\s+default\b/.test(compiled.code);
+          if (hasDefault) out.default = fnFactory();
+          const namedRe = /\bexport\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z_$][\w$]*)/g;
+          let nm;
+          while ((nm = namedRe.exec(compiled.code)) !== null) {
+            out[nm[1]] = fnFactory();
+          }
+          const listRe = /\bexport\s*\{([^}]+)\}/g;
+          let lm;
+          while ((lm = listRe.exec(compiled.code)) !== null) {
+            for (const part of lm[1].split(',')) {
+              const seg = part.trim();
+              if (!seg) continue;
+              const asParts = seg.split(/\s+as\s+/);
+              const expName = (asParts[1] || asParts[0]).trim();
+              if (expName && expName !== 'default') out[expName] = fnFactory();
+              if (expName === 'default') out.default = fnFactory();
+            }
+          }
+          return out;
+        }
+      }
+    } catch {
+      // Fallback to callable default mock
+    }
+    if (!('default' in out)) out.default = fnFactory();
+    return out;
+  }
+
+  /**
    * Load and evaluate an entrypoint test file (ESM, CJS, or TS) inside this realm.
    */
   async loadEntry(filePath) {
     const abs = path.resolve(filePath);
     const compiled = this.#getCompiledSource(abs);
     if (compiled.format === 'esm') {
+      this.#hoistAutoMocks(compiled.code, abs);
       const mod = this.#createEsmModule(abs);
       if (mod.status === 'unlinked') {
         await mod.link((specifier, referencingModule) =>
@@ -177,7 +258,10 @@ export class IsolatedModuleLoader {
     if (this.moduleMocks.has(specifier)) {
       const cacheKey = `mock:${specifier}`;
       if (this.esmCache.has(cacheKey)) return this.esmCache.get(cacheKey);
-      const val = this.#instantiateMock(this.moduleMocks.get(specifier));
+      const mockDef = this.moduleMocks.get(specifier);
+      const val = mockDef?.__edgeAutoMock
+        ? await this.#buildAutoMockObject(mockDef.specifier, mockDef.parentFilePath || referencingFilePath)
+        : this.#instantiateMock(mockDef);
       const syn = this.#createSyntheticFromObject(val, `mock://${specifier}`);
       this.esmCache.set(cacheKey, syn);
       return syn;
@@ -188,7 +272,9 @@ export class IsolatedModuleLoader {
     if (mockDef !== null) {
       const cacheKey = `mock:${resolved.filePath || resolved.specifier}`;
       if (this.esmCache.has(cacheKey)) return this.esmCache.get(cacheKey);
-      const val = this.#instantiateMock(mockDef);
+      const val = mockDef?.__edgeAutoMock
+        ? await this.#buildAutoMockObject(mockDef.specifier, mockDef.parentFilePath || referencingFilePath)
+        : this.#instantiateMock(mockDef);
       const syn = this.#createSyntheticFromObject(val, `mock://${specifier}`);
       this.esmCache.set(cacheKey, syn);
       return syn;
@@ -320,9 +406,38 @@ export class IsolatedModuleLoader {
     return mod;
   }
 
-  #loadCjsModule(filePath, parentModule = null) {
+  getCompiledSource(filePath) {
+    return this.#getCompiledSource(filePath);
+  }
+
+  instantiateMock(mockDef) {
+    return this.#instantiateMock(mockDef);
+  }
+
+  loadBuiltin(specifier) {
+    return this.#loadBuiltin(specifier);
+  }
+
+  loadCjsDirect(filePath, parentModule = null) {
+    return this.#loadCjsModule(filePath, parentModule, { bypassVendorPool: true });
+  }
+
+  #loadCjsModule(filePath, parentModule = null, { bypassVendorPool = false } = {}) {
     if (this.cjsCache.has(filePath)) {
       return this.cjsCache.get(filePath).exports;
+    }
+
+    if (!bypassVendorPool && this.vendorPool && this.vendorPool.canCache(filePath, this.moduleMocks, this.overlay)) {
+      const exportsVal = this.vendorPool.loadCjs(filePath, {
+        envKind: this.envKind,
+        getCompiledSource: (fp) => this.#getCompiledSource(fp),
+        bytecodeCache: this.bytecodeCache,
+        onCacheProduced: this.onCacheProduced,
+        loader: this,
+        parentModule,
+      });
+      this.cjsCache.set(filePath, { id: filePath, filename: filePath, exports: exportsVal, loaded: true });
+      return exportsVal;
     }
 
     const compileStartNs = process.hrtime.bigint();

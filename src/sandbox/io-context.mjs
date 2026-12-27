@@ -25,6 +25,13 @@ export class IoContext {
       immediatesCreated: 0,
       waitUntilCount: 0,
     };
+
+    // Standard Jest/Vitest/Testing-Library fake timer detection signal (`setTimeout._isMockFunction === true`)
+    Object.defineProperty(this.setTimeout, '_isMockFunction', {
+      get: () => Boolean(this.clock && this.clock.isFake()),
+      enumerable: true,
+      configurable: true,
+    });
   }
 
   setTimeout = (fn, delay = 0, ...args) => {
@@ -96,10 +103,6 @@ export class IoContext {
     if (this.disposed) return { _disposed: true };
     this.stats.immediatesCreated += 1;
 
-    if (this.clock && this.clock.isFake()) {
-      return this.clock.scheduleTimeout(fn, 0, args);
-    }
-
     const handle = globalThis.setImmediate(() => {
       this.immediates.delete(handle);
       if (this.disposed) return;
@@ -115,10 +118,6 @@ export class IoContext {
   };
 
   clearImmediate = (handle) => {
-    if (this.clock && this.clock.isFake()) {
-      this.clock.clearTimer(handle);
-      return;
-    }
     this.immediates.delete(handle);
     globalThis.clearImmediate(handle);
   };

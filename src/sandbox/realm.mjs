@@ -217,6 +217,7 @@ export function createIsolatedRealm(options = {}) {
       network,
       ioContext,
       clock,
+      domPool: options.domPool || null,
     });
     domEnv.attachToSandbox(sandbox);
   }

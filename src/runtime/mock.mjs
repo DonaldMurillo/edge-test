@@ -128,25 +128,71 @@ export class MockRegistry {
     return mockFn;
   };
 
-  spyOn = (target, methodName, customImpl = undefined) => {
+  spyOn = (target, methodName, accessTypeOrImpl = undefined) => {
     if (!target || (typeof target !== 'object' && typeof target !== 'function')) {
       throw new TypeError('spyOn requires an object or function target');
     }
     const hasOwn = Object.prototype.hasOwnProperty.call(target, methodName);
     const originalDescriptor = hasOwn ? Object.getOwnPropertyDescriptor(target, methodName) : null;
-    const original = target[methodName];
-    const spy = this.fn(customImpl || (typeof original === 'function' ? original : undefined));
+
+    // Walk prototype chain to discover inherited getter/setter descriptors (e.g. window.navigator, document.visibilityState)
+    let protoDesc = originalDescriptor;
+    let cur = target;
+    while (!protoDesc && cur) {
+      cur = Object.getPrototypeOf(cur);
+      if (cur) protoDesc = Object.getOwnPropertyDescriptor(cur, methodName);
+    }
 
     const restore = () => {
-      if (hasOwn && originalDescriptor) {
-        Object.defineProperty(target, methodName, originalDescriptor);
-      } else {
-        delete target[methodName];
+      try {
+        if (hasOwn && originalDescriptor) {
+          Object.defineProperty(target, methodName, originalDescriptor);
+        } else {
+          delete target[methodName];
+        }
+      } catch {
+        // ignore non-configurable restore failures
       }
     };
+
+    if (accessTypeOrImpl === 'get' || accessTypeOrImpl === 'set') {
+      const origAccessor = accessTypeOrImpl === 'get' ? protoDesc?.get : protoDesc?.set;
+      const spy = this.fn(typeof origAccessor === 'function' ? origAccessor : undefined);
+      spy.mockRestore = restore;
+      Object.defineProperty(target, methodName, {
+        configurable: true,
+        enumerable: protoDesc?.enumerable ?? true,
+        get: accessTypeOrImpl === 'get' ? spy : protoDesc?.get,
+        set: accessTypeOrImpl === 'set' ? spy : protoDesc?.set,
+      });
+      this.spies.push({ restore, spy });
+      return spy;
+    }
+
+    const customImpl = typeof accessTypeOrImpl === 'function' ? accessTypeOrImpl : undefined;
+    const original = target[methodName];
+    const spy = this.fn(customImpl || (typeof original === 'function' ? original : undefined));
     spy.mockRestore = restore;
 
-    target[methodName] = spy;
+    if (protoDesc && protoDesc.get && !protoDesc.set && !protoDesc.writable) {
+      Object.defineProperty(target, methodName, {
+        configurable: true,
+        enumerable: protoDesc.enumerable ?? true,
+        writable: true,
+        value: spy,
+      });
+    } else {
+      try {
+        target[methodName] = spy;
+      } catch {
+        Object.defineProperty(target, methodName, {
+          configurable: true,
+          enumerable: true,
+          writable: true,
+          value: spy,
+        });
+      }
+    }
     this.spies.push({ restore, spy });
     return spy;
   };

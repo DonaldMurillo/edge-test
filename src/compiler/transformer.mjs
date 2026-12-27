@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import moduleApi from 'node:module';
 
-export const TRANSFORM_VERSION = 'v4-node22-ts-strip-esbuild-swc-tsc';
+export const TRANSFORM_VERSION = 'v5-node22-ts-strip-esbuild-swc-tsc-classfields';
 
 const TS_EXTENSIONS = new Set(['.ts', '.mts', '.cts']);
 const JSX_EXTENSIONS = new Set(['.tsx', '.jsx']);
@@ -197,6 +197,7 @@ function runHostTranspiler(backend, filePath, rawSource, { ext, isJsx, jsxMode, 
       loader,
       target: 'node22',
       sourcefile: filePath,
+      tsconfigRaw: { compilerOptions: { useDefineForClassFields: false } },
     };
     if (isJsx) {
       esOpts.jsx = jsxMode;
@@ -214,14 +215,17 @@ function runHostTranspiler(backend, filePath, rawSource, { ext, isJsx, jsxMode, 
         parser: isTs
           ? { syntax: 'typescript', tsx: ext === '.tsx', decorators: true }
           : { syntax: 'ecmascript', jsx: ext === '.jsx' },
-        transform: isJsx
-          ? {
-              react: {
-                runtime: jsxMode === 'transform' ? 'classic' : 'automatic',
-                ...(jsxImportSource ? { importSource: jsxImportSource } : {}),
-              },
-            }
-          : undefined,
+        transform: {
+          useDefineForClassFields: false,
+          ...(isJsx
+            ? {
+                react: {
+                  runtime: jsxMode === 'transform' ? 'classic' : 'automatic',
+                  ...(jsxImportSource ? { importSource: jsxImportSource } : {}),
+                },
+              }
+            : {}),
+        },
       },
       module: { type: 'es6' },
     };
@@ -233,6 +237,7 @@ function runHostTranspiler(backend, filePath, rawSource, { ext, isJsx, jsxMode, 
   const compilerOptions = {
     target: ts.ScriptTarget?.ES2022 ?? 9,
     module: ts.ModuleKind?.ESNext ?? 99,
+    useDefineForClassFields: false,
     jsx:
       jsxMode === 'transform'
         ? (ts.JsxEmit?.React ?? 2)
@@ -258,9 +263,10 @@ export function transformSource(filePath, rawSource, options = {}) {
 
   const isJsx = JSX_EXTENSIONS.has(ext);
   const isTs = TS_EXTENSIONS.has(ext);
+  const hasTsOverrideField = isTs && /\boverride\s+[A-Za-z_$][\w$]*\s*!\s*:/.test(rawSource);
   const useHostTranspiler =
     (isJsx && transpiler !== 'native') ||
-    (isTs && transpiler === 'esbuild');
+    (isTs && (transpiler === 'esbuild' || (transpiler === 'auto' && hasTsOverrideField)));
 
   let hostBackend = null;
   if (useHostTranspiler) {

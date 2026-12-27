@@ -246,18 +246,18 @@ All benchmarks were run sequentially on the same **4-core Linux VM, Node.js v22.
 
 #### Real-World Open-Source React Gauntlet (5 Repos · 6 Suites · 346 Files · Repo-Native `jsdom`)
 
-Tested directly against each project's unmodified `jsdom` + `@testing-library/react` suite with **zero extra installs** (auto-resolving `esbuild` / `@swc/core` / `typescript` and `jsdom` from pnpm/npm `node_modules`, 4 cores, [`benchmarks/real-react-gauntlet.mjs`](./benchmarks/real-react-gauntlet.mjs)):
+Tested directly against each project's unmodified `jsdom` + `@testing-library/react` suite with **zero extra installs** (auto-resolving `esbuild` / `@swc/core` / `typescript` and `jsdom` from pnpm/npm `node_modules`, warm-isolate pooled `jsdom` reset + stateless vendor CJS caching, 4 cores, [`benchmarks/real-react-gauntlet.mjs`](./benchmarks/real-react-gauntlet.mjs)):
 
-| Repo / Suite | Files | Native Baseline (`jsdom`) | `edge-test` (`jsdom`, Cold / L2) | Speedup | Test Parity | Key Real-World Findings |
+| Repo / Suite | Files | Native Baseline (`jsdom`) | `edge-test` (`jsdom`, Cold / L2) | Speedup | Test Parity | Remaining Real-World Edges |
 |---|---:|---:|---:|---:|---:|---|
-| **`reduxjs/redux-toolkit`** *(RTK + React + MSW)* | 82 | 50.92 s (Vitest) | **29.12 s / 30.23 s** | **1.68×–1.75×** | **1,476 / 1,511 (97.7%)** | Wins even on `jsdom`; remaining fails are read-only `window.document`/`navigator` stubs |
-| **`react-hook-form`** | 138 | 23.36 s (Jest) | 54.37 s / 56.11 s | 0.42× | **1,661 / 1,744 (95.2%)** | Heavy `jsdom` + per-realm `react-dom` CJS + Jest auto-mocks & `.snap` diffs |
-| **`pmndrs/jotai`** *(React 19)* | 43 | 29.45 s (Vitest) | 45.61 s / 45.66 s | 0.64× | **226 / 237 (95.4%)** | 3 files hit 12s Watchdog wall cap; Vitest itself spent 69% of CPU recreating `jsdom` |
-| **`vercel/swr`** *(non-e2e)* | 36 | 12.98 s (Jest) | 18.20 s / 17.81 s | 0.73× | **201 / 218 (92.2%)** | `jest.isolateModulesAsync`, CJS `require`, bare TS type re-exports (`@swc/core`) |
-| **`TanStack/query-core`** | 22 | 10.57 s (Vitest) | 15.06 s / 14.94 s | 0.71× | **383 / 422 (90.8%)** | 5 files hit timeout/eviction cap (compile was only 226 ms total); ESM `spyOn` edges |
-| **`TanStack/react-query`** | 25 | 25.72 s (Vitest) | 30.41 s / 30.85 s | 0.83× | **287 / 379 (75.7%)** | Unlocked via virtual `expect` + `@jest/globals`; fails on ESM `spyOn` (`hydrate`, class methods) |
+| **`pmndrs/jotai`** *(React 19)* | 43 | 29.45 s *(Vitest)* | **10.49 s / 9.38 s** | **3.14×** | **392 / 399 (98.2%)** | `toHaveReturnedTimes` matcher, 2 inline snapshots, 1 file >256 MB heap |
+| **`TanStack/react-query`** | 25 | 25.72 s *(Vitest)* | **10.99 s / 10.46 s** | **2.46×** | **371 / 423 (87.7%)** | Immutable native ESM namespace `spyOn` (`hydrate`), async retry timings |
+| **`reduxjs/redux-toolkit`** *(RTK + React + MSW)* | 82 | 50.92 s *(Vitest)* | **24.30 s / 24.04 s** | **2.12×** | **1,548 / 1,579 (98.0%)** | Non-configurable `jsdom` `window.document` stub (5 fails) |
+| **`vercel/swr`** *(non-e2e)* | 36 | 12.98 s *(Jest)* | **9.16 s / 7.59 s** | **1.71×** | **215 / 230 (93.5%)** | Bare TS type re-exports (`@swc/core`), `require` inside `isolateModules` |
+| **`react-hook-form`** *(2,096 tests)* | 138 | 23.36 s *(Jest)* | 31.86 s / 32.46 s | 0.72× | **2,009 / 2,096 (95.8%)** | Per-realm `react-dom` CJS eval across 138 files, hoisted factory `jest.mock`, `.snap` diffs |
+| **`TanStack/query-core`** | 22 | 10.57 s *(Vitest)* | 22.82 s / 22.73 s | 0.46× | **394 / 422 (93.4%)** | 1 file hit 20s wall cap (compile itself was only 226 ms across 347 modules) |
 
-> **Honest takeaway on real-world React repos:** `edge-test` delivers **5×–6× speedups** on React suites running `happy-dom` (and **~1.7×** on large `jsdom` suites like `redux-toolkit` with mixed logic + components), but **does not beat Jest/Vitest on `jsdom`-heavy UI suites** where `new JSDOM()` construction (~150–300 ms/file) and re-evaluating `react-dom.development.js` (1.2 MB CJS) per isolated realm dominate wall time. Use `happy-dom` for fast isolated React integration tests, or `--hybrid` to route `jsdom`/Jest-specific files to Vitest/Jest.
+> **Honest takeaway on real-world React repos:** With warm-isolate pooled `jsdom` reset (`~2–3 ms` per file vs `~150–300 ms` fresh `new JSDOM()`), stateless vendor CJS caching, and React 19 `act()`-compatible fake timers, `edge-test` passes **4,929 / 5,149 tests (95.7%)** across 5 flagship React repos and beats Vitest/Jest by **1.71×–3.14×** on 4 of 6 `jsdom` suites (**51.47 s vs 119.07 s combined**). On `happy-dom` React suites it reaches **5.4×–6.1×** (**81×** warm incremental). The remaining ceiling on massive 138-file Jest UI suites like `react-hook-form` is re-evaluating stateful `react`/`react-dom`/`scheduler` CJS per isolated realm plus immutable native ESM `spyOn` / hoisted factory `jest.mock` — use `--hybrid` to route those specific files to Jest/Vitest.
 
 ---
 

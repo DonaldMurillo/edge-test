@@ -9,7 +9,9 @@ import {
 } from '../protocol.mjs';
 import { BytecodeCache } from '../compiler/bytecode-cache.mjs';
 import { createIsolatedRealm } from '../sandbox/realm.mjs';
+import { createDomPool } from '../sandbox/dom-env.mjs';
 import { IsolatedModuleLoader } from '../loader/module-loader.mjs';
+import { createVendorCjsPool } from '../loader/vendor-pool.mjs';
 import { clearResolverCaches } from '../loader/module-resolver.mjs';
 import { MockRegistry } from './mock.mjs';
 import { TestHarness, serializeError } from './test-harness.mjs';
@@ -55,6 +57,7 @@ class BoundedSourceCache {
  * Each worker_threads.Worker is a dedicated OS-thread-backed `v8::Isolate` with:
  *   - Hard V8 heap limits (`resourceLimits.maxOldGenerationSizeMb`)
  *   - Warm L1 V8 bytecode cache & bounded transformed TypeScript source cache
+ *   - Warm pooled jsdom reset & stateless vendor CJS pool (`react`, `react-dom`, ...)
  *   - 5ms unref'd SAB Watchdog heartbeat & live memory watermark publisher
  *   - `v8.GCProfiler` telemetry (GC cycles, full mark-compact count, GC pause ms)
  *   - Optional `node:inspector` V8 Precise Coverage profiler
@@ -73,6 +76,10 @@ const bytecodeCache = new BytecodeCache({
 
 // Shared bounded transformed TS/JS source cache inside this V8 Isolate
 const sourceCache = new BoundedSourceCache(baseConfig.maxSourceCacheEntries || 2000);
+// Warm isolate DOM pool (reuses & hard-resets heavy jsdom instances in <1ms)
+const domPool = createDomPool({ maxUses: 128 });
+// Warm isolate vendor CJS pool (compiles stateless react/react-dom/aria-query once per isolate)
+const vendorPool = createVendorCjsPool();
 
 // Optional V8 Inspector session for precise coverage
 let inspectorSession = null;
@@ -288,9 +295,13 @@ async function runInFreshContext({
   onlyIndex = null,
   jobId = null,
 }) {
+  const allowPools = runConfig.isolation !== 'test';
+  const useDomPool = allowPools && runConfig.domPool !== false;
+  const useVendorPool = allowPools && runConfig.vendorPool !== false;
+  const envKind = runConfig.environment || 'node';
   const realm = createIsolatedRealm({
     name: `edge-realm:${relPath}`,
-    environment: runConfig.environment || 'node',
+    environment: envKind,
     baseUrl: runConfig.baseUrl || 'http://localhost:3000',
     cassetteDir: runConfig.cassetteDir || null,
     cassetteKey: relPath,
@@ -304,6 +315,7 @@ async function runInFreshContext({
     envPolicy: runConfig.envPolicy || 'sanitize',
     env: runConfig.env,
     captureConsole: runConfig.captureConsole,
+    domPool: useDomPool ? domPool : null,
     onActivity: () => control.touchHeartbeat(Date.now()),
   });
 
@@ -374,10 +386,14 @@ async function runInFreshContext({
     });
   }
 
+  const activeVendorPool = useVendorPool ? vendorPool : null;
   loader = new IsolatedModuleLoader({
     realm,
     bytecodeCache,
     sourceCache,
+    vendorPool: activeVendorPool,
+    mockRegistry,
+    envKind: realm.domEnv?.kind || envKind,
     alias: runConfig.alias || null,
     overlay,
     transformOptions: {
@@ -421,14 +437,54 @@ async function runInFreshContext({
     loader.esmCache.clear();
     loader.cjsCache.clear();
   };
+  harness.onRequireActual = (spec) => {
+    const savedMocks = new Map(loader.moduleMocks);
+    loader.moduleMocks.clear();
+    try {
+      return loader.createRequire(filePath)(spec);
+    } finally {
+      loader.moduleMocks = savedMocks;
+    }
+  };
+  harness.onIsolateModules = (fn) => {
+    const prevEsm = new Map(loader.esmCache);
+    const prevCjs = new Map(loader.cjsCache);
+    loader.esmCache.clear();
+    loader.cjsCache.clear();
+    try {
+      return fn();
+    } finally {
+      loader.esmCache = prevEsm;
+      loader.cjsCache = prevCjs;
+    }
+  };
+  harness.onIsolateModulesAsync = async (fn) => {
+    const prevEsm = new Map(loader.esmCache);
+    const prevCjs = new Map(loader.cjsCache);
+    loader.esmCache.clear();
+    loader.cjsCache.clear();
+    try {
+      return await fn();
+    } finally {
+      loader.esmCache = prevEsm;
+      loader.cjsCache = prevCjs;
+    }
+  };
 
-  if (runConfig.define?.__CJS__ === true && typeof realm.context.require === 'undefined') {
+  if (
+    (runConfig.define?.__CJS__ === true || (runConfig.transpiler && runConfig.transpiler !== 'native')) &&
+    typeof realm.context.require === 'undefined'
+  ) {
     realm.context.require = loader.createRequire(filePath);
   }
 
   let loadError = null;
   let tests = [];
   let discoveredTests = [];
+
+  if (activeVendorPool) {
+    activeVendorPool.setActiveRealm(realm, loader);
+  }
 
   try {
     if (Array.isArray(runConfig.setupFiles)) {
@@ -450,6 +506,9 @@ async function runInFreshContext({
     loadError = serializeError(err);
   } finally {
     mockRegistry.restoreAll();
+    if (activeVendorPool) {
+      activeVendorPool.clearActiveRealm();
+    }
     realm.dispose();
   }
 
@@ -516,6 +575,8 @@ parentPort.on('message', async (msg) => {
 
   if (msg.type === MSG.SHUTDOWN) {
     clearInterval(heartbeatTimer);
+    domPool.disposeAll();
+    vendorPool.clear();
     if (inspectorSession) {
       try {
         inspectorSession.disconnect();

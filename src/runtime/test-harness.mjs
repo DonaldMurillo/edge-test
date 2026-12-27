@@ -324,6 +324,10 @@ export class TestHarness {
         restoreAllMocks: harness.mockRegistry.restoreAll,
         resetAllMocks: harness.mockRegistry.resetAll,
         resetModules: () => harness.onResetModules?.(),
+        requireActual: (spec) => harness.onRequireActual?.(spec),
+        isolateModules: (fn) => (harness.onIsolateModules ? harness.onIsolateModules(fn) : fn()),
+        isolateModulesAsync: async (fn) =>
+          harness.onIsolateModulesAsync ? harness.onIsolateModulesAsync(fn) : fn(),
         useFakeTimers: (ts) => {
           harness.realm.clock.install(ts);
           return api.vi;

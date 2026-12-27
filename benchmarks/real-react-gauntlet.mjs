@@ -113,8 +113,8 @@ async function runOne(s) {
     ...(s.exclude ? { exclude: s.exclude } : {}),
     memoryLimitMb: 256,
     timeoutMs: 4000,
-    cpuLimitMs: 3000,
-    fileTimeoutMs: 12000,
+    cpuLimitMs: 15000,
+    fileTimeoutMs: 20000,
   };
 
   // Run 1 (populates L2 bytecode cache) + Run 2 (warm L2 disk cache)

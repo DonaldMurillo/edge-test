@@ -402,6 +402,8 @@ export class IsolatePool {
         setupFiles: job.effectiveConfig.setupFiles,
         grep: job.effectiveConfig.grep,
         captureConsole: job.effectiveConfig.captureConsole,
+        domPool: job.effectiveConfig.domPool,
+        vendorPool: job.effectiveConfig.vendorPool,
       },
     });
   }
