@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { discoverTestFiles } from '../discovery.mjs';
-import { resolveHostEsbuild } from '../compiler/transformer.mjs';
+import { resolveHostTranspiler } from '../compiler/transformer.mjs';
 import { resolveHostDom } from '../sandbox/dom-env.mjs';
 import { buildSandboxEnv } from '../sandbox/realm.mjs';
 import { summarizeResults } from './runner.mjs';
@@ -175,7 +175,7 @@ export function partitionTestFiles(entries, config, fallbackMemo = {}, { overlay
   const heavyMatchers = compilePatternList(config.heavyPatterns);
   const fastMatchers = compilePatternList(config.fastPatterns);
   const hasEsbuild = Boolean(
-    (config.transpiler === 'esbuild' || config.transpiler === 'auto') && resolveHostEsbuild(config.rootDir)
+    (config.transpiler === 'esbuild' || config.transpiler === 'auto') && resolveHostTranspiler(config.rootDir)
   );
   const hasDom = Boolean(config.fastDom !== false && resolveHostDom(config.rootDir, 'happy-dom'));
 

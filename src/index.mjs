@@ -23,7 +23,7 @@ export {
 export { loadConfig, DEFAULT_CONFIG, parseFileDirectives } from './config.mjs';
 export { discoverTestFiles } from './discovery.mjs';
 export { BytecodeCache } from './compiler/bytecode-cache.mjs';
-export { transformSource, detectModuleFormat, resolveHostEsbuild } from './compiler/transformer.mjs';
+export { transformSource, detectModuleFormat, resolveHostEsbuild, resolveHostTranspiler } from './compiler/transformer.mjs';
 export { createIsolatedRealm, buildSandboxEnv } from './sandbox/realm.mjs';
 export { createDomEnvironment, resolveHostDom } from './sandbox/dom-env.mjs';
 export { EdgeVFS } from './sandbox/vfs.mjs';

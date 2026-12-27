@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import moduleApi from 'node:module';
 
-export const TRANSFORM_VERSION = 'v3-node22-ts-strip-esbuild';
+export const TRANSFORM_VERSION = 'v4-node22-ts-strip-esbuild-swc-tsc';
 
 const TS_EXTENSIONS = new Set(['.ts', '.mts', '.cts']);
 const JSX_EXTENSIONS = new Set(['.tsx', '.jsx']);
@@ -12,6 +12,35 @@ const CJS_EXTENSIONS = new Set(['.cjs', '.cts']);
 
 const packageTypeCache = new Map();
 const esbuildCache = new Map();
+const transpilerCache = new Map();
+
+function tryRequireFromDirOrPnpm(dir, pkgName) {
+  try {
+    const req = moduleApi.createRequire(path.join(dir, 'package.json'));
+    return req(pkgName);
+  } catch {
+    // Check pnpm virtual store (node_modules/.pnpm/<escaped>@*/node_modules/<pkgName>)
+    try {
+      const pnpmDir = path.join(dir, 'node_modules', '.pnpm');
+      if (fs.existsSync(pnpmDir)) {
+        const prefix = pkgName.replace('/', '+') + '@';
+        const entries = fs.readdirSync(pnpmDir);
+        for (let i = entries.length - 1; i >= 0; i -= 1) {
+          if (!entries[i].startsWith(prefix)) continue;
+          const nestedPkgDir = path.join(pnpmDir, entries[i], 'node_modules', ...pkgName.split('/'));
+          const nestedPkgJson = path.join(nestedPkgDir, 'package.json');
+          if (fs.existsSync(nestedPkgJson)) {
+            const req = moduleApi.createRequire(nestedPkgJson);
+            return req(nestedPkgDir);
+          }
+        }
+      }
+    } catch {
+      // ignore pnpm probe failure
+    }
+  }
+  return null;
+}
 
 /**
  * Lazily locate `esbuild` installed in the target repo's node_modules (zero deps in edge-test).
@@ -26,21 +55,61 @@ export function resolveHostEsbuild(searchFrom) {
     // ignore
   }
   while (true) {
-    try {
-      const req = moduleApi.createRequire(path.join(dir, 'package.json'));
-      const mod = req('esbuild');
-      if (mod && typeof mod.transformSync === 'function') {
-        esbuildCache.set(key, mod);
-        return mod;
-      }
-    } catch {
-      // walk up
+    const mod = tryRequireFromDirOrPnpm(dir, 'esbuild');
+    if (mod && typeof mod.transformSync === 'function') {
+      esbuildCache.set(key, mod);
+      return mod;
     }
     const parent = path.dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
   esbuildCache.set(key, null);
+  return null;
+}
+
+/**
+ * Lazily locate the fastest host-installed JSX/TS transpiler in the target repo's node_modules:
+ *   1. `esbuild` (~0.2ms/file)
+ *   2. `@swc/core` (~0.3ms/file, used by Jest/Next repos)
+ *   3. `typescript` (`ts.transpileModule`, universal fallback in TS repos)
+ */
+export function resolveHostTranspiler(searchFrom) {
+  const key = path.resolve(searchFrom || process.cwd());
+  if (transpilerCache.has(key)) return transpilerCache.get(key);
+  let startDir = key;
+  try {
+    if (fs.existsSync(startDir) && fs.statSync(startDir).isFile()) startDir = path.dirname(startDir);
+  } catch {
+    // ignore
+  }
+
+  for (const kind of ['esbuild', '@swc/core', 'typescript']) {
+    let dir = startDir;
+    while (true) {
+      const mod = tryRequireFromDirOrPnpm(dir, kind);
+      if (kind === 'esbuild' && mod && typeof mod.transformSync === 'function') {
+        const hit = { kind: 'esbuild', mod };
+        transpilerCache.set(key, hit);
+        return hit;
+      }
+      if (kind === '@swc/core' && mod && typeof mod.transformSync === 'function') {
+        const hit = { kind: 'swc', mod };
+        transpilerCache.set(key, hit);
+        return hit;
+      }
+      if (kind === 'typescript' && mod && typeof mod.transpileModule === 'function') {
+        const hit = { kind: 'typescript', mod };
+        transpilerCache.set(key, hit);
+        return hit;
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+
+  transpilerCache.set(key, null);
   return null;
 }
 
@@ -121,10 +190,64 @@ function hasCjsSyntax(source) {
   return /\b(?:module\.exports|exports\.[A-Za-z_$]|require\s*\()/.test(source);
 }
 
+function runHostTranspiler(backend, filePath, rawSource, { ext, isJsx, jsxMode, jsxImportSource }) {
+  if (backend.kind === 'esbuild') {
+    const loader = ext === '.tsx' ? 'tsx' : ext === '.jsx' ? 'jsx' : 'ts';
+    const esOpts = {
+      loader,
+      target: 'node22',
+      sourcefile: filePath,
+    };
+    if (isJsx) {
+      esOpts.jsx = jsxMode;
+      if (jsxImportSource) esOpts.jsxImportSource = jsxImportSource;
+    }
+    return backend.mod.transformSync(rawSource, esOpts).code;
+  }
+
+  if (backend.kind === 'swc') {
+    const isTs = ext === '.ts' || ext === '.tsx' || ext === '.mts' || ext === '.cts';
+    const swcOpts = {
+      filename: filePath,
+      jsc: {
+        target: 'es2022',
+        parser: isTs
+          ? { syntax: 'typescript', tsx: ext === '.tsx', decorators: true }
+          : { syntax: 'ecmascript', jsx: ext === '.jsx' },
+        transform: isJsx
+          ? {
+              react: {
+                runtime: jsxMode === 'transform' ? 'classic' : 'automatic',
+                ...(jsxImportSource ? { importSource: jsxImportSource } : {}),
+              },
+            }
+          : undefined,
+      },
+      module: { type: 'es6' },
+    };
+    return backend.mod.transformSync(rawSource, swcOpts).code;
+  }
+
+  // Fallback: TypeScript compiler API (`ts.transpileModule`)
+  const ts = backend.mod;
+  const compilerOptions = {
+    target: ts.ScriptTarget?.ES2022 ?? 9,
+    module: ts.ModuleKind?.ESNext ?? 99,
+    jsx:
+      jsxMode === 'transform'
+        ? (ts.JsxEmit?.React ?? 2)
+        : (ts.JsxEmit?.ReactJSX ?? 4),
+    esModuleInterop: true,
+    isolatedModules: true,
+    ...(jsxImportSource ? { jsxImportSource } : {}),
+  };
+  return ts.transpileModule(rawSource, { fileName: filePath, compilerOptions }).outputText;
+}
+
 /**
  * Transform TypeScript / JSX -> JavaScript using Node 22's built-in SWC/Amaro stripper
- * by default (zero deps), or optional host-installed `esbuild` when `transpiler` is
- * `'esbuild'` or `'auto'` (for `.tsx`/`.jsx` and legacy pre-`verbatimModuleSyntax` TS).
+ * by default (zero deps), or optional host-installed `esbuild` / `@swc/core` / `typescript`
+ * when `transpiler` is `'esbuild'` or `'auto'` (for `.tsx`/`.jsx` and legacy TS).
  */
 export function transformSource(filePath, rawSource, options = {}) {
   const ext = path.extname(filePath).toLowerCase();
@@ -135,15 +258,20 @@ export function transformSource(filePath, rawSource, options = {}) {
 
   const isJsx = JSX_EXTENSIONS.has(ext);
   const isTs = TS_EXTENSIONS.has(ext);
-  const useEsbuild =
+  const useHostTranspiler =
     (isJsx && transpiler !== 'native') ||
     (isTs && transpiler === 'esbuild');
+
+  let hostBackend = null;
+  if (useHostTranspiler) {
+    hostBackend = resolveHostTranspiler(searchRoot) || resolveHostTranspiler(filePath);
+  }
 
   const contentHash = crypto
     .createHash('sha256')
     .update(TRANSFORM_VERSION)
     .update('\0')
-    .update(useEsbuild ? `esbuild:${jsxMode}:${jsxImportSource || ''}` : 'native')
+    .update(hostBackend ? `${hostBackend.kind}:${jsxMode}:${jsxImportSource || ''}` : 'native')
     .update('\0')
     .update(rawSource)
     .digest('hex')
@@ -153,26 +281,19 @@ export function transformSource(filePath, rawSource, options = {}) {
   let transformed = false;
   let usedTranspiler = 'none';
 
-  if (useEsbuild) {
-    const esbuild = resolveHostEsbuild(searchRoot) || resolveHostEsbuild(filePath);
-    if (esbuild) {
-      const loader = ext === '.tsx' ? 'tsx' : ext === '.jsx' ? 'jsx' : 'ts';
-      const esOpts = {
-        loader,
-        target: 'node22',
-        sourcefile: filePath,
-      };
-      if (isJsx) {
-        esOpts.jsx = jsxMode;
-        if (jsxImportSource) esOpts.jsxImportSource = jsxImportSource;
-      }
-      const out = esbuild.transformSync(rawSource, esOpts);
-      code = out.code;
+  if (useHostTranspiler) {
+    if (hostBackend) {
+      code = runHostTranspiler(hostBackend, filePath, rawSource, {
+        ext,
+        isJsx,
+        jsxMode,
+        jsxImportSource,
+      });
       transformed = true;
-      usedTranspiler = 'esbuild';
+      usedTranspiler = hostBackend.kind;
     } else if (isJsx) {
       throw new Error(
-        `JSX/TSX file "${filePath}" requires a transpiler (e.g. esbuild installed in project node_modules) or --hybrid heavy-lane routing.`
+        `JSX/TSX file "${filePath}" requires a host transpiler (esbuild, @swc/core, or typescript in node_modules) or --hybrid heavy-lane routing.`
       );
     }
   }

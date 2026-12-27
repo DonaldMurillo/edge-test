@@ -14,6 +14,8 @@ export const VIRTUAL_MODULES = new Set([
   'edge:vfs',
   'edge:fetch',
   'vitest',
+  '@jest/globals',
+  'expect',
 ]);
 
 export function isVirtualModule(specifier) {

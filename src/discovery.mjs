@@ -87,9 +87,12 @@ export function discoverTestFiles(targets = [], config, { overlay = null } = {})
   if (Array.isArray(config.exclude) && config.exclude.length > 0) {
     const excludeMatchers = config.exclude.map((pat) => {
       if (pat instanceof RegExp) return (rel) => pat.test(rel);
-      const s = String(pat).replace(/^\*\*\//, '');
+      const rawPat = String(pat);
+      const hasLeadingDoubleStar = rawPat.startsWith('**/');
+      const s = hasLeadingDoubleStar ? rawPat.slice(3) : rawPat;
       if (s.includes('*')) {
-        const re = new RegExp('^' + s.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '.*').replace(/\*/g, '[^/]*') + '$');
+        const prefix = hasLeadingDoubleStar ? '(?:^|.*/)' : '^';
+        const re = new RegExp(prefix + s.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '.*').replace(/\*/g, '[^/]*') + '$');
         return (rel) => re.test(rel) || re.test(path.basename(rel));
       }
       return (rel) => rel === s || rel.endsWith('/' + s) || rel.includes('/' + s + '/') || path.basename(rel) === s;

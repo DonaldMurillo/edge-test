@@ -368,6 +368,8 @@ async function runInFreshContext({
       afterEach: api.afterEach,
       mock: api.mock,
       vi: api.vi,
+      vitest: api.vi,
+      jest: api.vi,
       edge: api.edge,
     });
   }
@@ -388,6 +390,8 @@ async function runInFreshContext({
       'edge:test': api,
       'node:test': api.test,
       vitest: api,
+      '@jest/globals': { ...api, jest: api.vi },
+      expect: { default: api.expect, expect: api.expect },
       'edge:env': {
         env: realm.bindings.env,
         ctx: realm.ioContext.getExecutionContext(),

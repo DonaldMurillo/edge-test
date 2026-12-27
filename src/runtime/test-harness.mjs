@@ -313,20 +313,45 @@ export class TestHarness {
         fn: harness.mockRegistry.fn,
         spyOn: harness.mockRegistry.spyOn,
         mock: harness.mockRegistry.module,
+        doMock: harness.mockRegistry.module,
+        unmock: () => {},
+        doUnmock: () => {},
         mocked: (fn) => fn,
         hoisted: (fn) => (typeof fn === 'function' ? fn() : fn),
+        setConfig: () => {},
+        setTimeout: () => {},
         clearAllMocks: harness.mockRegistry.clearAll,
         restoreAllMocks: harness.mockRegistry.restoreAll,
         resetAllMocks: harness.mockRegistry.resetAll,
         resetModules: () => harness.onResetModules?.(),
-        useFakeTimers: (ts) => harness.realm.clock.install(ts),
-        useRealTimers: () => harness.realm.clock.uninstall(),
-        advanceTimersByTime: (ms) => harness.realm.clock.tick(ms),
+        useFakeTimers: (ts) => {
+          harness.realm.clock.install(ts);
+          return api.vi;
+        },
+        useRealTimers: () => {
+          harness.realm.clock.uninstall();
+          return api.vi;
+        },
+        isFakeTimers: () => harness.realm.clock.isFake(),
+        clearAllTimers: () => harness.realm.clock.clearAllTimers(),
+        getRealSystemTime: () => Date.now(),
+        advanceTimersByTime: (ms) => {
+          harness.realm.clock.tick(ms);
+          return api.vi;
+        },
         advanceTimersByTimeAsync: (ms) => harness.realm.clock.tickAsync(ms),
         advanceTimersToNextTimer: (steps) => harness.realm.clock.advanceTimersToNextTimer(steps),
+        advanceTimersToNextTimerAsync: async (steps) => {
+          harness.realm.clock.advanceTimersToNextTimer(steps);
+          await Promise.resolve();
+        },
         runAllTimers: () => harness.realm.clock.runAll(),
         runAllTimersAsync: () => harness.realm.clock.runAllAsync(),
         runOnlyPendingTimers: () => harness.realm.clock.runOnlyPendingTimers(),
+        runOnlyPendingTimersAsync: async () => {
+          harness.realm.clock.runOnlyPendingTimers();
+          await Promise.resolve();
+        },
         getTimerCount: () => harness.realm.clock.getTimerCount(),
         setSystemTime: (ts) => harness.realm.clock.setSystemTime(ts),
         waitFor,
@@ -673,6 +698,9 @@ export class TestHarness {
         after: (fn) => {
           if (typeof fn === 'function') localAfter.push(fn);
         },
+        onTestFinished: (fn) => {
+          if (typeof fn === 'function') localAfter.push(fn);
+        },
         before: (fn) => {
           if (typeof fn === 'function') fn(t);
         },
@@ -778,6 +806,7 @@ export class TestHarness {
     this._currentFinishHooks = finishHooks;
     const wallStartNs = process.hrtime.bigint();
     const cpuStart = process.threadCpuUsage();
+    const wasFakeBeforeTest = this.realm.clock.isFake();
     let status = 'passed';
     let error = null;
     let leakedHandles = null;
@@ -843,8 +872,13 @@ export class TestHarness {
 
       if (this.onActiveFlags) this.onActiveFlags(0);
 
-      // Tear down leaked timers / intervals / abort controllers so tests never bleed handles
-      this.realm.clock.uninstall();
+      // Tear down leaked timers / intervals / abort controllers so tests never bleed handles.
+      // Preserve fake timer mode when installed at suite/file level (beforeAll/top-level).
+      if (!wasFakeBeforeTest) {
+        this.realm.clock.uninstall();
+      } else if (this.realm.clock.isFake()) {
+        this.realm.clock.clearAllTimers();
+      }
       leakedHandles = this.realm.ioContext.drainLeakedHandles();
 
       // Restore transactional storage snapshot between tests

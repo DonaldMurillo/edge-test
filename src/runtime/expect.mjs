@@ -892,7 +892,16 @@ function attachCustomMatchers(matchers, received, isNot, customMatchers) {
       const ctx = {
         isNot,
         equals: (a, b) => deepEqual(a, b, false),
-        utils: { printExpected: fmt, printReceived: fmt },
+        utils: {
+          printExpected: fmt,
+          printReceived: fmt,
+          matcherHint: (mName, recv = 'received', exp = 'expected') => `expect(${recv}).${mName}(${exp})`,
+          EXPECTED_COLOR: (s) => String(s),
+          RECEIVED_COLOR: (s) => String(s),
+          DIM_COLOR: (s) => String(s),
+          stringify: fmt,
+          diff: (a, b) => `Expected: ${fmt(a)}\nReceived: ${fmt(b)}`,
+        },
       };
       const res = fn.call(ctx, received, ...args);
       const ok = isNot ? !res.pass : res.pass;
@@ -930,6 +939,7 @@ export function createExpect(snapshotContext = null) {
   scopedExpect.any = expect.any;
   scopedExpect.anything = expect.anything;
   scopedExpect.toBeOneOf = expect.toBeOneOf;
+  scopedExpect.toSatisfy = expect.toSatisfy;
   scopedExpect.stringContaining = expect.stringContaining;
   scopedExpect.stringMatching = expect.stringMatching;
   scopedExpect.objectContaining = expect.objectContaining;
@@ -1092,6 +1102,13 @@ expect.toBeOneOf = (candidates) => ({
   [ASYMMETRIC_SYM]: true,
   asymmetricMatch(actual) {
     return Array.isArray(candidates) && candidates.some((c) => deepEqual(actual, c, false));
+  },
+});
+
+expect.toSatisfy = (predicate) => ({
+  [ASYMMETRIC_SYM]: true,
+  asymmetricMatch(actual) {
+    return typeof predicate === 'function' && Boolean(predicate(actual));
   },
 });
 

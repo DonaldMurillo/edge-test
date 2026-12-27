@@ -238,6 +238,33 @@ const BOUND_WINDOW_METHODS = [
  * Lazily resolve `happy-dom` (preferred, ~5-10x faster) or `jsdom` from the target project's
  * `node_modules` — keeping `edge-test` strictly zero-dependency.
  */
+function tryRequireDomFromDirOrPnpm(dir, pkgName) {
+  try {
+    const req = moduleApi.createRequire(path.join(dir, 'package.json'));
+    return req(pkgName);
+  } catch {
+    try {
+      const pnpmDir = path.join(dir, 'node_modules', '.pnpm');
+      if (fs.existsSync(pnpmDir)) {
+        const prefix = pkgName + '@';
+        const entries = fs.readdirSync(pnpmDir);
+        for (let i = entries.length - 1; i >= 0; i -= 1) {
+          if (!entries[i].startsWith(prefix)) continue;
+          const nestedDir = path.join(pnpmDir, entries[i], 'node_modules', pkgName);
+          const nestedPkg = path.join(nestedDir, 'package.json');
+          if (fs.existsSync(nestedPkg)) {
+            const req = moduleApi.createRequire(nestedPkg);
+            return req(nestedDir);
+          }
+        }
+      }
+    } catch {
+      // ignore pnpm probe errors
+    }
+  }
+  return null;
+}
+
 export function resolveHostDom(searchFrom, preferred = 'dom') {
   const normPref = preferred === 'auto' ? 'dom' : preferred;
   const startDir = normalizeSearchDir(searchFrom);
@@ -254,21 +281,16 @@ export function resolveHostDom(searchFrom, preferred = 'dom') {
   for (const pkgName of candidates) {
     let dir = startDir;
     while (true) {
-      try {
-        const req = moduleApi.createRequire(path.join(dir, 'package.json'));
-        const mod = req(pkgName);
-        if (pkgName === 'happy-dom' && (mod?.Window || mod?.GlobalWindow)) {
-          const hit = { kind: 'happy-dom', WindowCtor: mod.Window || mod.GlobalWindow, mod };
-          domLibCache.set(cacheKey, hit);
-          return hit;
-        }
-        if (pkgName === 'jsdom' && mod?.JSDOM) {
-          const hit = { kind: 'jsdom', JSDOM: mod.JSDOM, mod };
-          domLibCache.set(cacheKey, hit);
-          return hit;
-        }
-      } catch {
-        // Walk up to parent directory
+      const mod = tryRequireDomFromDirOrPnpm(dir, pkgName);
+      if (pkgName === 'happy-dom' && (mod?.Window || mod?.GlobalWindow)) {
+        const hit = { kind: 'happy-dom', WindowCtor: mod.Window || mod.GlobalWindow, mod };
+        domLibCache.set(cacheKey, hit);
+        return hit;
+      }
+      if (pkgName === 'jsdom' && mod?.JSDOM) {
+        const hit = { kind: 'jsdom', JSDOM: mod.JSDOM, mod };
+        domLibCache.set(cacheKey, hit);
+        return hit;
       }
       const parent = path.dirname(dir);
       if (parent === dir) break;
