@@ -87,6 +87,13 @@ export const DEFAULT_CONFIG = Object.freeze({
   coverage: false,
   coverageDir: 'coverage',
   coverageThresholds: { lines: null, functions: null, branches: null },
+  coverageDiff: null, // true (report PR diff coverage) or number 0-100 (enforce threshold)
+  since: null, // git ref for --coverage-diff / --affected
+  updateSnapshots: false, // -u / --update-snapshots
+  flakeHunt: 0, // N randomized iterations (>1 enables Flake Hunter)
+  flakeJitterMs: 0,
+  workspaces: false,
+  affected: false,
   watch: false,
   reporter: 'spec', // 'spec' | 'tap' | 'json' | 'junit' | 'html'
   reportFile: null,
@@ -159,8 +166,9 @@ export async function loadConfig(overrides = {}) {
     rootDir,
   };
   if (
-    merged.coverageThresholds &&
-    Object.values(merged.coverageThresholds).some((v) => typeof v === 'number' && Number.isFinite(v) && v > 0)
+    merged.coverageDiff ||
+    (merged.coverageThresholds &&
+      Object.values(merged.coverageThresholds).some((v) => typeof v === 'number' && Number.isFinite(v) && v > 0))
   ) {
     merged.coverage = true;
   }

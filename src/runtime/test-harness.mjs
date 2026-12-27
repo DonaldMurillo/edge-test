@@ -234,31 +234,33 @@ export class TestHarness {
     };
 
     let loadedSnaps = null;
+    let snapDirty = false;
+    const snapPath = harness.filePath
+      ? path.join(path.dirname(harness.filePath), '__snapshots__', `${path.basename(harness.filePath)}.snap`)
+      : null;
+
     const ensureSnapshotsLoaded = () => {
       if (loadedSnaps !== null) return loadedSnaps;
       loadedSnaps = Object.create(null);
-      if (harness.filePath) {
-        const snapPath = path.join(
-          path.dirname(harness.filePath),
-          '__snapshots__',
-          `${path.basename(harness.filePath)}.snap`
-        );
-        if (fs.existsSync(snapPath)) {
-          try {
-            const code = fs.readFileSync(snapPath, 'utf8');
-            const snapExports = Object.create(null);
-            vm.runInNewContext(code, { exports: snapExports }, { filename: snapPath });
-            loadedSnaps = snapExports;
-          } catch {
-            // ignore unreadable snapshot file
-          }
+      if (snapPath && fs.existsSync(snapPath)) {
+        try {
+          const code = fs.readFileSync(snapPath, 'utf8');
+          const snapExports = Object.create(null);
+          vm.runInNewContext(code, { exports: snapExports }, { filename: snapPath });
+          loadedSnaps = snapExports;
+        } catch {
+          // ignore unreadable snapshot file
         }
       }
       return loadedSnaps;
     };
 
+    const escapeSnapTemplate = (str) =>
+      String(str).replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
+
     const snapshotContext = {
       lastKey: '',
+      updateSnapshots: Boolean(harness.config?.updateSnapshots),
       nextSnapshot(hint) {
         const snaps = ensureSnapshotsLoaded();
         const base = harness._currentTestFullName || '';
@@ -272,6 +274,27 @@ export class TestHarness {
         }
         return undefined;
       },
+      writeSnapshot(key, formatted) {
+        const snaps = ensureSnapshotsLoaded();
+        snaps[key] = `\n${formatted}\n`;
+        snapDirty = true;
+      },
+    };
+    harness._flushSnapshots = () => {
+      if (!snapDirty || !snapPath || !loadedSnaps) return;
+      try {
+        fs.mkdirSync(path.dirname(snapPath), { recursive: true });
+        const lines = ['// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html', ''];
+        for (const key of Object.keys(loadedSnaps).sort()) {
+          const val = loadedSnaps[key];
+          lines.push(`exports[\`${escapeSnapTemplate(key)}\`] = \`${escapeSnapTemplate(val)}\`;`);
+          lines.push('');
+        }
+        fs.writeFileSync(snapPath, lines.join('\n'), 'utf8');
+        snapDirty = false;
+      } catch {
+        // ignore read-only snapshot directory
+      }
     };
     harness._snapshotCounters = new Map();
 
@@ -429,6 +452,10 @@ export class TestHarness {
       parentSkipped: false,
       parentOnly: false,
     });
+
+    if (typeof this._flushSnapshots === 'function') {
+      this._flushSnapshots();
+    }
 
     return results;
   }

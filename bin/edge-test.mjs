@@ -5,6 +5,8 @@ import { loadConfig } from '../src/config.mjs';
 import { runTests } from '../src/coordinator/runner.mjs';
 import { diagnoseProject, formatDoctorReport } from '../src/doctor.mjs';
 import { startWatchMode } from '../src/watch.mjs';
+import { startMcpServer } from '../src/mcp/mcp-server.mjs';
+import { runWorkspaceSuite } from '../src/workspaces.mjs';
 import { startDaemon } from '../src/daemon/daemon-server.mjs';
 import {
   ensureDaemonStarted,
@@ -223,6 +225,34 @@ function parseArgs(argv) {
         opts.coverage = true;
         opts.coverageThresholds = { ...(opts.coverageThresholds || {}), branches: Number(nextVal()) };
         break;
+      case '--coverage-diff': {
+        opts.coverage = true;
+        if (inlineVal !== null) {
+          opts.coverageDiff = Number(inlineVal);
+        } else if (argv[i + 1] && /^\d+(?:\.\d+)?$/.test(argv[i + 1])) {
+          opts.coverageDiff = Number(argv[++i]);
+        } else {
+          opts.coverageDiff = true;
+        }
+        break;
+      }
+      case '-u':
+      case '--update-snapshots':
+        opts.updateSnapshots = true;
+        break;
+      case '--flake-hunt':
+        opts.flakeHunt = Number.parseInt(nextVal(), 10);
+        break;
+      case '--flake-jitter':
+        opts.flakeJitterMs = Number(nextVal());
+        break;
+      case '--workspaces':
+        opts.workspaces = true;
+        break;
+      case '--affected':
+        opts.workspaces = true;
+        opts.affected = true;
+        break;
       case '--explain':
         opts.explain = true;
         break;
@@ -261,6 +291,7 @@ edge-test v1.0.0 — Cloudflare Edge V8 Isolate Architecture for Node.js Test Ru
 Usage:
   edge-test [paths...] [options]
   edge-test doctor [paths...] [--json] [--verbose]
+  edge-test mcp [--root <dir>] [--hybrid] [--isolates <n>]
   edge-test daemon <start|status|ready|metrics|stop|recycle> [options]
   edge-test client [paths...] [--remote <url>] [--changed|--changed-file <f>|--since <ref>|--auto-start]
 
@@ -324,6 +355,12 @@ Execution, Coverage & Reporting Options:
   --coverage-lines <pct>   Fail run if line coverage is below threshold (0-100)
   --coverage-functions <p> Fail run if function coverage is below threshold (0-100)
   --coverage-branches <p>  Fail run if branch coverage is below threshold (0-100)
+  --coverage-diff [pct]    Report (or enforce threshold on) PR diff changed lines only
+  --update-snapshots, -u   Write or update Jest/Vitest .snap snapshot files
+  --flake-hunt <n>         Run N shuffled fresh-realm iterations to catch flaky tests
+  --flake-jitter <ms>      Add randomized async timer jitter during --flake-hunt
+  --workspaces             Discover & run pnpm/npm/yarn monorepo workspaces in 1 shared pool
+  --affected               Run only workspace packages affected by git diff (--since <ref>)
   --reporter <type>        spec (default) | tap | json | junit | html
   --report-file <path>     Write formatted report to file (or JUnit XML / HTML telemetry)
   --watch, -w              Keep V8 Isolate Pool (+ pooled jsdom) warm and re-run impacted files on save
@@ -510,6 +547,16 @@ async function main() {
     return;
   }
 
+  if (rawArgs[0] === 'mcp') {
+    const { opts } = parseArgs(rawArgs.slice(1));
+    if (opts.help) {
+      printHelp();
+      process.exit(0);
+    }
+    await startMcpServer(opts);
+    return;
+  }
+
   if (rawArgs[0] === 'daemon') {
     const { targets, opts } = parseArgs(rawArgs.slice(1));
     if (opts.help) {
@@ -551,7 +598,7 @@ async function main() {
     return;
   }
 
-  const result = await runTests(targets, opts);
+  const result = opts.workspaces ? await runWorkspaceSuite(targets, opts) : await runTests(targets, opts);
   renderReport(result, opts);
   process.exit(result.ok ? 0 : 1);
 }

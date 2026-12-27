@@ -410,6 +410,7 @@ export class IsolatePool {
         grep: job.effectiveConfig.grep,
         captureConsole: job.effectiveConfig.captureConsole,
         coverage: Boolean(job.effectiveConfig.coverage),
+        updateSnapshots: Boolean(job.effectiveConfig.updateSnapshots),
         domPool: job.effectiveConfig.domPool,
         vendorPool: job.effectiveConfig.vendorPool,
       },

@@ -224,6 +224,71 @@ export function formatSpecReport(runResult, { verbose = false } = {}) {
     }
   }
 
+  // PR Diff Coverage Panel
+  if (runResult.diffCoverage) {
+    const dc = runResult.diffCoverage;
+    lines.push('');
+    lines.push(
+      ` ${c.bold}${c.cyan}PR Diff Coverage${c.reset} ${c.gray}(since ${dc.since}${dc.threshold ? `, threshold >= ${dc.threshold}%` : ''})${c.reset}`
+    );
+    if (dc.summary.lines.total === 0) {
+      lines.push(`   ${c.gray}No executable changed lines found in diff.${c.reset}`);
+    } else {
+      for (const f of dc.files || []) {
+        const short = f.file.length > 41 ? '…' + f.file.slice(-40) : f.file;
+        const uncov = (f.uncoveredLines || []).slice(0, 6).join(', ');
+        lines.push(
+          `   ${short.padEnd(42)} ${colorPct(f.lines.pct)} ${c.gray}(${f.lines.covered}/${f.lines.total} changed)${uncov ? `  uncovered: ${uncov}` : ''}${c.reset}`
+        );
+      }
+      lines.push(
+        `   ${c.bold}${'All changed lines'.padEnd(42)}${c.reset} ${colorPct(dc.summary.lines.pct)} ${c.gray}(${dc.summary.lines.covered}/${dc.summary.lines.total})${c.reset}`
+      );
+    }
+    if (!dc.ok && dc.failureMessage) {
+      lines.push(`   ${c.red}✖ ${dc.failureMessage}${c.reset}`);
+    }
+  }
+
+  // Deterministic Flake Hunter Panel
+  if (runResult.flakeHunt) {
+    const fh = runResult.flakeHunt;
+    lines.push('');
+    lines.push(
+      ` ${c.bold}${c.magenta}Flake Hunter${c.reset} ${c.gray}(${fh.iterations} iterations · ${fh.totalWallMs}ms total · ${fh.avgIterationMs}ms avg/iter${fh.shuffle ? ' · shuffled' : ''})${c.reset}`
+    );
+    lines.push(
+      `   ${c.green}${fh.stablePasses} stable${c.reset} · ` +
+        `${fh.flakyCount > 0 ? `${c.yellow}${fh.flakyCount} flaky${c.reset}` : `${c.gray}0 flaky${c.reset}`} · ` +
+        `${fh.consistentFailCount > 0 ? `${c.red}${fh.consistentFailCount} consistent fail${c.reset}` : `${c.gray}0 consistent fail${c.reset}`}`
+    );
+    for (const fl of (fh.flakyTests || []).slice(0, 10)) {
+      lines.push(
+        `   ${c.yellow}⚡ FLAKY (${fl.failed}/${fl.passed + fl.failed} = ${fl.flakeRatePct}%):${c.reset} ${fl.relPath} › ${fl.fullName} ${c.gray}[iters: ${fl.failedIterations.slice(0, 8).join(',')}]${c.reset}`
+      );
+    }
+    for (const cf of (fh.consistentFailures || []).slice(0, 10)) {
+      lines.push(
+        `   ${c.red}✖ FAIL (${cf.failed}/${fh.iterations}):${c.reset} ${cf.relPath} › ${cf.fullName}`
+      );
+    }
+  }
+
+  // Monorepo Workspaces Panel
+  if (runResult.workspaces) {
+    const ws = runResult.workspaces;
+    lines.push('');
+    lines.push(
+      ` ${c.bold}${c.blue}Monorepo Workspaces${c.reset} ${c.gray}(${ws.source} · ${ws.selectedPackages}/${ws.totalPackages} packages${ws.affectedOnly ? ' [affected]' : ''} · ${ws.totalWallMs}ms shared pool)${c.reset}`
+    );
+    for (const p of ws.packages || []) {
+      const icon = p.ok ? `${c.green}✔${c.reset}` : `${c.red}✖${c.reset}`;
+      lines.push(
+        `   ${icon} ${p.name.padEnd(32)} ${c.gray}${p.files} file(s) · ${p.passedTests} passed${p.failedTests ? `, ${p.failedTests} failed` : ''} · ${p.wallMs}ms${c.reset}`
+      );
+    }
+  }
+
   lines.push(`${c.gray}${'─'.repeat(78)}${c.reset}`);
   lines.push('');
   return lines.join('\n');

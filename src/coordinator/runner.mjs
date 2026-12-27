@@ -5,6 +5,7 @@ import { discoverTestFiles } from '../discovery.mjs';
 import { IsolatePool } from './isolate-pool.mjs';
 import { EdgeTelemetry } from './telemetry.mjs';
 import { aggregateCoverage, checkCoverageThresholds } from './coverage.mjs';
+import { collectGitChangedLines, computeDiffCoverage } from './diff-coverage.mjs';
 
 /**
  * Persistent EdgeRunner controller:
@@ -35,6 +36,14 @@ export class EdgeRunner {
   }
 
   async run(targets = [], options = {}) {
+    if (this.config.flakeHunt && Number(this.config.flakeHunt) >= 2 && !options._skipFlakeHunt) {
+      const { runFlakeHunt } = await import('./flake-hunter.mjs');
+      return runFlakeHunt(this, targets, {
+        iterations: Number(this.config.flakeHunt),
+        jitterMs: Number(this.config.flakeJitterMs) || 0,
+        overlay: options.overlay || null,
+      });
+    }
     if (this.config.hybrid && !options._skipHybrid) {
       const { runHybridSuite } = await import('./hybrid-router.mjs');
       return runHybridSuite(this, targets, options);
@@ -116,6 +125,16 @@ export class EdgeRunner {
           ? checkCoverageThresholds(coverage, this.config.coverageThresholds)
           : null;
 
+      let diffCoverage = null;
+      if (this.config.coverage && this.config.coverageDiff && !runOverrides?._skipThresholds) {
+        const changedLines = collectGitChangedLines(this.config.rootDir, { since: this.config.since || null });
+        const diffThreshold = typeof this.config.coverageDiff === 'number' ? this.config.coverageDiff : null;
+        diffCoverage = computeDiffCoverage(coverage, changedLines, {
+          threshold: diffThreshold,
+          since: this.config.since || null,
+        });
+      }
+
       const telemetry = this.telemetry.finish();
       const summary = summarizeResults(fileResults);
 
@@ -123,12 +142,14 @@ export class EdgeRunner {
         ok:
           summary.failedTests === 0 &&
           summary.failedFiles === 0 &&
-          (!thresholdResult || thresholdResult.ok),
+          (!thresholdResult || thresholdResult.ok) &&
+          (!diffCoverage || diffCoverage.ok),
         summary,
         files: fileResults,
         telemetry,
         coverage,
         ...(thresholdResult && thresholdResult.thresholds ? { coverageThresholds: thresholdResult } : {}),
+        ...(diffCoverage ? { diffCoverage } : {}),
         config: this.config,
       };
     } finally {

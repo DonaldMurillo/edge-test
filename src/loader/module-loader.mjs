@@ -102,10 +102,15 @@ export class IsolatedModuleLoader {
   }
 
   /**
-   * Pre-register hoisted factory-less `jest.mock('./mod')` / `vi.mock('./mod')` calls before ESM linking.
+   * Pre-register hoisted `jest.mock('./mod')` / `vi.mock('./mod', () => ...)` calls before ESM linking,
+   * returning rewritten entry code (with hoisted mock statements blanked out to preserve line numbers).
    */
-  #hoistAutoMocks(compiledCode, entryFilePath) {
-    if (!this.mockRegistry || !/(?:jest|vi)\.mock\s*\(/.test(compiledCode)) return;
+  #hoistModuleMocks(compiledCode, entryFilePath) {
+    if (!this.mockRegistry || !/(?:jest|vi)\.mock\s*\(/.test(compiledCode)) {
+      return compiledCode;
+    }
+
+    // 1. Factory-less auto-mocks: `vi.mock('./mod')` / `jest.mock('./mod')`
     const autoMockRe = /(?:^|[\n;])\s*(?:jest|vi)\.mock\(\s*['"]([^'"]+)['"]\s*\)\s*;?/g;
     let m;
     while ((m = autoMockRe.exec(compiledCode)) !== null) {
@@ -114,6 +119,160 @@ export class IsolatedModuleLoader {
         this.registerMock(spec, undefined, entryFilePath);
       }
     }
+
+    // 2. Top-level self-contained factory mocks: `vi.mock('spec', () => ({ ... }))`
+    // Skip files using `vi.hoisted(` because hoisted vars require full AST hoisting.
+    if (/\bvi\.hoisted\s*\(/.test(compiledCode)) {
+      return compiledCode;
+    }
+
+    const factoryHeaderRe = /(?:^|[\n;])([ \t]*)(?:jest|vi)\.mock\s*\(\s*(['"])([^'"]+)\2\s*,/g;
+    let out = compiledCode;
+    const replacements = [];
+    let fm;
+    while ((fm = factoryHeaderRe.exec(compiledCode)) !== null) {
+      const callStart = fm.index + (fm[0].startsWith('\n') || fm[0].startsWith(';') ? 1 : 0);
+      const openParenIdx = compiledCode.indexOf('(', callStart);
+      const factoryStart = fm.index + fm[0].length;
+      const closeParenIdx = findMatchingParen(compiledCode, openParenIdx);
+      if (closeParenIdx === -1) continue;
+
+      const factorySrc = compiledCode.slice(factoryStart, closeParenIdx).trim();
+      if (!factorySrc) continue;
+
+      let stmtEnd = closeParenIdx + 1;
+      while (stmtEnd < compiledCode.length && (compiledCode[stmtEnd] === ' ' || compiledCode[stmtEnd] === '\t')) {
+        stmtEnd += 1;
+      }
+      if (compiledCode[stmtEnd] === ';') stmtEnd += 1;
+
+      const spec = fm[3];
+      const loader = this;
+      const lazyFactory = async () => {
+        const importOriginal = async () => loader.#loadActualExports(spec, entryFilePath);
+        const fn = vm.runInContext(`(${factorySrc})`, loader.realm.context, {
+          filename: `${entryFilePath}?hoisted-mock=${spec}`,
+        });
+        if (typeof fn === 'function') {
+          return await fn(importOriginal);
+        }
+        return fn;
+      };
+      this.registerMock(spec, lazyFactory, entryFilePath);
+      replacements.push({ start: callStart, end: stmtEnd });
+    }
+
+    // Blank out hoisted factory statements while keeping exact newline count
+    for (let i = replacements.length - 1; i >= 0; i -= 1) {
+      const { start, end } = replacements[i];
+      const newlines = out.slice(start, end).replace(/[^\n]/g, '');
+      out = out.slice(0, start) + newlines + out.slice(end);
+    }
+
+    return out;
+  }
+
+  /**
+   * Load the real unmocked exports of `specifier` for `importOriginal()` inside hoisted mock factories.
+   */
+  async #loadActualExports(specifier, referencingFilePath) {
+    const resolved = resolveSpecifier(specifier, referencingFilePath, 'esm', this.alias, this.overlay);
+    if (resolved.kind === 'virtual') return this.virtualExports[resolved.specifier] || {};
+    if (resolved.kind === 'builtin') return this.#loadBuiltin(resolved.specifier);
+    const compiled = this.#getCompiledSource(resolved.filePath);
+    if (compiled.format === 'cjs') {
+      const val = this.#loadCjsModule(resolved.filePath);
+      return val && typeof val === 'object' ? { default: val, ...val } : { default: val };
+    }
+    if (compiled.format === 'json') {
+      const parsed = JSON.parse(compiled.code);
+      return { default: parsed };
+    }
+    const mod = this.#createEsmModule(resolved.filePath);
+    if (mod.status === 'unlinked') {
+      await mod.link((childSpec, refMod) =>
+        this.#resolveEsmDependency(childSpec, this.#refPathFromModule(refMod, resolved.filePath))
+      );
+    }
+    if (mod.status === 'linked') await mod.evaluate();
+    return { ...mod.namespace };
+  }
+
+  /**
+   * Enable `vi.spyOn(ns, 'fn')` on `import * as ns from '...'` inside ESM test files
+   * by wrapping the frozen native ESM namespace object in a live-binding configurable Proxy.
+   */
+  #wrapMutableEsmNamespaces(code) {
+    if (!/\bspyOn\s*\(/.test(code) || !/\bimport\s*\*\s*as\s+/.test(code)) {
+      return code;
+    }
+
+    if (typeof this.realm.context.__edgeMutableNs !== 'function') {
+      this.realm.context.__edgeMutableNs = (rawNs) => {
+        const overrides = Object.create(null);
+        const deleted = new Set();
+        return new Proxy(overrides, {
+          get(target, prop, receiver) {
+            if (deleted.has(prop)) return undefined;
+            if (Object.prototype.hasOwnProperty.call(target, prop)) {
+              return Reflect.get(target, prop, receiver);
+            }
+            return rawNs[prop];
+          },
+          set(target, prop, value) {
+            deleted.delete(prop);
+            target[prop] = value;
+            return true;
+          },
+          defineProperty(target, prop, desc) {
+            deleted.delete(prop);
+            return Reflect.defineProperty(target, prop, { ...desc, configurable: true });
+          },
+          deleteProperty(target, prop) {
+            delete target[prop];
+            if (prop in rawNs) {
+              // Restoring a spy deletes override to fall back to live rawNs binding
+              return true;
+            }
+            deleted.add(prop);
+            return true;
+          },
+          has(target, prop) {
+            if (deleted.has(prop)) return false;
+            return prop in target || prop in rawNs;
+          },
+          ownKeys(target) {
+            const keys = new Set([...Reflect.ownKeys(rawNs), ...Reflect.ownKeys(target)]);
+            for (const d of deleted) keys.delete(d);
+            return Array.from(keys);
+          },
+          getOwnPropertyDescriptor(target, prop) {
+            if (deleted.has(prop)) return undefined;
+            if (Object.prototype.hasOwnProperty.call(target, prop)) {
+              return Object.getOwnPropertyDescriptor(target, prop);
+            }
+            if (prop in rawNs) {
+              return {
+                configurable: true,
+                enumerable: true,
+                writable: true,
+                value: rawNs[prop],
+              };
+            }
+            return undefined;
+          },
+        });
+      };
+    }
+
+    let idx = 0;
+    return code.replace(
+      /(^|[\n;])([ \t]*)import\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s+(['"][^'"]+['"])\s*;?/g,
+      (_, lead, indent, ident, specLiteral) => {
+        const tmp = `__edge_ns_${idx++}`;
+        return `${lead}${indent}import * as ${tmp} from ${specLiteral}; const ${ident} = globalThis.__edgeMutableNs(${tmp});`;
+      }
+    );
   }
 
   async #buildAutoMockObject(specifier, referencingFilePath) {
@@ -178,8 +337,10 @@ export class IsolatedModuleLoader {
     const abs = path.resolve(filePath);
     const compiled = this.#getCompiledSource(abs);
     if (compiled.format === 'esm') {
-      this.#hoistAutoMocks(compiled.code, abs);
-      const mod = this.#createEsmModule(abs);
+      let entryCode = this.#hoistModuleMocks(compiled.code, abs);
+      entryCode = this.#wrapMutableEsmNamespaces(entryCode);
+      const codeOverride = entryCode !== compiled.code ? entryCode : null;
+      const mod = this.#createEsmModule(abs, codeOverride);
       if (mod.status === 'unlinked') {
         await mod.link((specifier, referencingModule) =>
           this.#resolveEsmDependency(specifier, this.#refPathFromModule(referencingModule, abs))
@@ -261,7 +422,7 @@ export class IsolatedModuleLoader {
       const mockDef = this.moduleMocks.get(specifier);
       const val = mockDef?.__edgeAutoMock
         ? await this.#buildAutoMockObject(mockDef.specifier, mockDef.parentFilePath || referencingFilePath)
-        : this.#instantiateMock(mockDef);
+        : await this.#instantiateMock(mockDef);
       const syn = this.#createSyntheticFromObject(val, `mock://${specifier}`);
       this.esmCache.set(cacheKey, syn);
       return syn;
@@ -274,7 +435,7 @@ export class IsolatedModuleLoader {
       if (this.esmCache.has(cacheKey)) return this.esmCache.get(cacheKey);
       const val = mockDef?.__edgeAutoMock
         ? await this.#buildAutoMockObject(mockDef.specifier, mockDef.parentFilePath || referencingFilePath)
-        : this.#instantiateMock(mockDef);
+        : await this.#instantiateMock(mockDef);
       const syn = this.#createSyntheticFromObject(val, `mock://${specifier}`);
       this.esmCache.set(cacheKey, syn);
       return syn;
@@ -330,15 +491,18 @@ export class IsolatedModuleLoader {
     return this.#createEsmModule(filePath);
   }
 
-  #createEsmModule(filePath) {
-    if (this.esmCache.has(filePath)) {
+  #createEsmModule(filePath, codeOverride = null) {
+    if (!codeOverride && this.esmCache.has(filePath)) {
       return this.esmCache.get(filePath);
     }
 
     const compileStartNs = process.hrtime.bigint();
     const compiled = this.#getCompiledSource(filePath);
+    const sourceCode = codeOverride ?? compiled.code;
     const fileUrl = pathToFileURL(filePath).href;
-    const cacheKeyHash = `${compiled.contentHash}_${shortHash(fileUrl)}`;
+    const cacheKeyHash = codeOverride
+      ? `${shortHash(sourceCode)}_${shortHash(fileUrl)}`
+      : `${compiled.contentHash}_${shortHash(fileUrl)}`;
     const cachedData = this.bytecodeCache?.get('esm', cacheKeyHash) || undefined;
 
     const loader = this;
@@ -372,15 +536,15 @@ export class IsolatedModuleLoader {
     let usedCache = Boolean(cachedData);
     if (cachedData) {
       try {
-        mod = new vm.SourceTextModule(compiled.code, { ...modOpts, cachedData });
+        mod = new vm.SourceTextModule(sourceCode, { ...modOpts, cachedData });
       } catch {
         // V8 SourceTextModule throws synchronously when a cachedData buffer is rejected
         this.bytecodeCache?.recordRejected();
         usedCache = false;
-        mod = new vm.SourceTextModule(compiled.code, modOpts);
+        mod = new vm.SourceTextModule(sourceCode, modOpts);
       }
     } else {
-      mod = new vm.SourceTextModule(compiled.code, modOpts);
+      mod = new vm.SourceTextModule(sourceCode, modOpts);
     }
 
     // Produce V8 bytecode cache on cache miss or rejection
@@ -768,5 +932,75 @@ function normalizeLoaderOverlay(overlay) {
   }
   if (files.size === 0 && deleted.size === 0) return null;
   return { files, deleted };
+}
+
+function findMatchingParen(src, openIdx) {
+  if (openIdx < 0 || src[openIdx] !== '(') return -1;
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let escaped = false;
+
+  for (let i = openIdx; i < src.length; i += 1) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (inSingle || inDouble || inTemplate) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (inSingle && ch === "'") {
+        inSingle = false;
+      } else if (inDouble && ch === '"') {
+        inDouble = false;
+      } else if (inTemplate && ch === '`') {
+        inTemplate = false;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      continue;
+    }
+    if (ch === '`') {
+      inTemplate = true;
+      continue;
+    }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
 }
 

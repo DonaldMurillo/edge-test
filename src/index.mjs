@@ -38,12 +38,20 @@ export {
   formatLcovReport,
   decodeSourceMapLineTable,
 } from './coordinator/coverage.mjs';
+export {
+  parseUnifiedDiffChangedLines,
+  collectGitChangedLines,
+  computeDiffCoverage,
+} from './coordinator/diff-coverage.mjs';
+export { runFlakeHunt } from './coordinator/flake-hunter.mjs';
+export { EdgeMcpServer, startMcpServer } from './mcp/mcp-server.mjs';
+export { discoverWorkspaces, resolveAffectedWorkspaces, runWorkspaceSuite } from './workspaces.mjs';
 export { EdgeVFS } from './sandbox/vfs.mjs';
 export { EdgeClock } from './sandbox/clock.mjs';
 export { EdgeNetwork } from './sandbox/network.mjs';
 export { IoContext } from './sandbox/io-context.mjs';
 export { EdgeKVNamespace, EdgeQueue, EdgeCache, createBindings } from './sandbox/bindings.mjs';
-export { expect, createExpect, createAssert, AssertionError, deepEqual } from './runtime/expect.mjs';
+export { expect, createExpect, createAssert, AssertionError, deepEqual, prettyFormatSnapshot } from './runtime/expect.mjs';
 export { MockRegistry } from './runtime/mock.mjs';
 export { formatSpecReport } from './reporters/spec-reporter.mjs';
 export { formatTapReport } from './reporters/tap-reporter.mjs';

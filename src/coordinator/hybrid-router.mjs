@@ -13,6 +13,7 @@ import {
   mergeCoverageReports,
   checkCoverageThresholds,
 } from './coverage.mjs';
+import { collectGitChangedLines, computeDiffCoverage } from './diff-coverage.mjs';
 
 const COMPAT_FALLBACK_PATTERNS = [
   /document is not defined/i,
@@ -675,6 +676,16 @@ export async function runHybridSuite(runner, targets = [], options = {}) {
     ? checkCoverageThresholds(unifiedCoverage, config.coverageThresholds)
     : null;
 
+  let diffCoverage = null;
+  if (config.coverage && config.coverageDiff) {
+    const changedLines = collectGitChangedLines(config.rootDir, { since: config.since || null });
+    const diffThreshold = typeof config.coverageDiff === 'number' ? config.coverageDiff : null;
+    diffCoverage = computeDiffCoverage(unifiedCoverage, changedLines, {
+      threshold: diffThreshold,
+      since: config.since || null,
+    });
+  }
+
   const allFiles = [...fastFiles, ...heavyFiles].sort((a, b) => a.relPath.localeCompare(b.relPath));
   const summary = summarizeResults(allFiles);
   const totalWallMs = Number((performance.now() - totalStart).toFixed(2));
@@ -683,12 +694,14 @@ export async function runHybridSuite(runner, targets = [], options = {}) {
     ok:
       summary.failedTests === 0 &&
       summary.failedFiles === 0 &&
-      (!thresholdResult || thresholdResult.ok),
+      (!thresholdResult || thresholdResult.ok) &&
+      (!diffCoverage || diffCoverage.ok),
     summary,
     files: allFiles,
     telemetry: fastResult?.telemetry || null,
     coverage: unifiedCoverage,
     ...(thresholdResult && thresholdResult.thresholds ? { coverageThresholds: thresholdResult } : {}),
+    ...(diffCoverage ? { diffCoverage } : {}),
     config,
     hybrid: {
       enabled: true,

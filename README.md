@@ -344,6 +344,28 @@ edge-test client --changed --hybrid
 
 ---
 
+## AI Agent MCP Server, Diff Coverage, Flake Hunter & Monorepo Workspaces
+
+Built-in zero-dependency workflows that leverage warm V8 Isolates and Copy-on-Write overlays in ways cold process runners cannot:
+
+- **MCP Server for AI Coding Agents (`edge-test mcp`)**: stdio JSON-RPC 2.0 server exposing 5 warm-pool tools (`run_tests`, `run_impacted_tests`, `test_speculative_edit`, `get_uncovered_lines`, `diagnose_project`). Verified on `usehooks-ts`: an agent can speculatively test an edit to `useToggle.ts` strictly **in memory via CoW overlay** (`diskUntouched: true`) and get structured React `jsdom` failures back in **59 ms**.
+  ```json
+  {
+    "mcpServers": {
+      "edge-test": {
+        "command": "npx",
+        "args": ["edge-test", "mcp", "--hybrid"]
+      }
+    }
+  }
+  ```
+- **PR Diff-Only Coverage (`--coverage-diff`)**: intersects V8 / unified hybrid coverage with `git diff -U0` changed lines only (`edge-test --hybrid --since origin/main --coverage-diff 90`), enforcing high coverage on new/edited code even in legacy repos.
+- **Deterministic Flake Hunter (`--flake-hunt <n>`)**: runs `N` shuffled fresh-realm iterations inside warm isolates (`edge-test test/unit --flake-hunt 20` runs 20 iterations / 100 realms in **2.0 s** at **37 ms/iter** warm) to surface intermittent race conditions before merge.
+- **Monorepo Workspaces (`--workspaces` / `--affected`)**: zero-dep `pnpm-workspace.yaml` & `package.json#workspaces` discovery (verified on `TanStack/form`'s 59 packages) with transitive affected-graph resolution running all affected packages inside **one shared warm V8 Isolate pool**.
+- **Hoisted Factory Mocks, Mutable ESM `spyOn`, & `.snap` Updates (`-u`)**: top-level `vi.mock(spec, async (importOriginal) => ...)` hoisting before ESM linking, live-binding Proxy wrapping for `vi.spyOn(ns, 'fn')` on native `import * as ns` modules, and Jest/Vitest Snapshot v1 `.snap` writing via `-u` / `--update-snapshots`.
+
+---
+
 ## Writing Tests & Inline Directives
 
 Drop-in support for `edge:test`, `node:test`, and Vitest-style globals (`describe`, `it`, `test`, `expect`, `vi`, `beforeEach`, `afterEach`) across `.ts`, `.mts`, `.cts`, `.mjs`, `.js`, and `.cjs` (plus `.tsx`/`.jsx` with `--transpiler=auto`):
@@ -391,14 +413,15 @@ describe('Order Service', () => {
 Usage:
   edge-test [paths...] [options]
   edge-test doctor [paths...] [--json] [--verbose]
+  edge-test mcp [--root <dir>] [--hybrid] [--isolates <n>]
   edge-test daemon <start|status|ready|metrics|stop|recycle> [options]
   edge-test client [paths...] [--remote <url>] [--changed|--changed-file <f>|--since <ref>|--auto-start]
 
 Isolate & Sandbox:
   --isolates, -j <n>       Warm V8 Isolate pool size (default: CPU count, max 8)
   --isolation <mode>       context (default) | test | isolate
-  --memory-limit <mb>      Per-isolate V8 heap ceiling in MB (default: 128)
-  --cpu-limit <ms>         Active CPU budget per test in ms (default: 1000)
+  --memory-limit <mb>      Per-isolate V8 heap ceiling in MB (default: 128; auto-256 for DOM)
+  --cpu-limit <ms>         Active CPU budget per test in ms (default: 1000; auto-3000/5000 for DOM/cov)
   --timeout <ms>           Wall-clock timeout per test in ms (default: 5000)
   --fs-mode <mode>         cow (default) | memory | readonly | passthrough
   --network <policy>       deny (default) | allowlist | allow
@@ -437,6 +460,10 @@ Execution, Coverage & Reporting:
   --coverage-lines <pct>   Fail run if line coverage is below threshold (0-100)
   --coverage-functions <p> Fail run if function coverage is below threshold (0-100)
   --coverage-branches <p>  Fail run if branch coverage is below threshold (0-100)
+  --coverage-diff [pct]    Report (or enforce threshold on) PR diff changed lines only
+  --update-snapshots, -u   Write or update Jest/Vitest .snap snapshot files
+  --flake-hunt <n>         Run N shuffled fresh-realm iterations to catch flaky tests
+  --workspaces / --affected Run pnpm/npm/yarn monorepo workspaces in 1 shared warm pool
   --reporter <type>        spec (default) | tap | json | junit | html
   --report-file <path>     Write report output to file
   --watch, -w              Warm-pool (+ pooled jsdom) watch mode with reverse-dep invalidation

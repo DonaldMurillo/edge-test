@@ -195,7 +195,7 @@ function dedentSnapshot(str) {
     .trim();
 }
 
-function prettyFormatSnapshot(val, indent = 0, seen = new Set()) {
+export function prettyFormatSnapshot(val, indent = 0, seen = new Set()) {
   if (val === null) return 'null';
   if (val === undefined) return 'undefined';
   const t = typeof val;
@@ -641,21 +641,78 @@ function makeMatchers(received, isNot = false, customMatchers = null, snapshotCo
         operator: 'toMatchInlineSnapshot',
       });
     },
-    toMatchSnapshot(hint) {
+    toMatchSnapshot(hintOrMatchers, maybeHint) {
       if (!snapshotContext) {
         throw new AssertionError(`toMatchSnapshot() requires snapshot context`);
       }
+      let target = received;
+      let hint = typeof hintOrMatchers === 'string' ? hintOrMatchers : maybeHint;
+      if (hintOrMatchers && typeof hintOrMatchers === 'object') {
+        // Validate property matchers first and redact matched dynamic properties for snapshot comparison
+        const clone = Array.isArray(received) ? [...received] : { ...(received || {}) };
+        for (const [k, matcher] of Object.entries(hintOrMatchers)) {
+          if (!deepEqual(received?.[k], matcher, false, new Map(), customTesters)) {
+            throw new AssertionError(`Snapshot property matcher failed for key "${k}"`, {
+              actual: received?.[k],
+              expected: matcher,
+              operator: 'toMatchSnapshot',
+            });
+          }
+          clone[k] = isAsymmetric(matcher) ? matcher.name || 'Any<Matcher>' : matcher;
+        }
+        target = clone;
+      }
       const expectedSnap = snapshotContext.nextSnapshot(hint);
+      const pass = expectedSnap !== undefined && matchesVitestSnapshot(target, expectedSnap);
+      if (!pass && snapshotContext.updateSnapshots && typeof snapshotContext.writeSnapshot === 'function') {
+        snapshotContext.writeSnapshot(snapshotContext.lastKey, prettyFormatSnapshot(target));
+        return;
+      }
       if (expectedSnap === undefined) {
-        throw new AssertionError(`Snapshot "${snapshotContext.lastKey}" not found in .snap file`, {
+        throw new AssertionError(`Snapshot "${snapshotContext.lastKey}" not found in .snap file (run with -u to write)`, {
           operator: 'toMatchSnapshot',
         });
       }
-      const pass = matchesVitestSnapshot(received, expectedSnap);
       assertCond(pass, `Snapshot "${snapshotContext.lastKey}" did not match`, {
-        actual: typeof received === 'string' ? `"${received}"` : fmt(received),
+        actual: typeof target === 'string' ? `"${target}"` : prettyFormatSnapshot(target),
         expected: expectedSnap,
         operator: 'toMatchSnapshot',
+      });
+    },
+    toThrowErrorMatchingSnapshot(hint) {
+      if (typeof received !== 'function') {
+        throw new AssertionError(`Expected a function for toThrowErrorMatchingSnapshot()`);
+      }
+      if (!snapshotContext) {
+        throw new AssertionError(`toThrowErrorMatchingSnapshot() requires snapshot context`);
+      }
+      let threw = false;
+      let err;
+      try {
+        received();
+      } catch (e) {
+        threw = true;
+        err = e;
+      }
+      if (!threw) {
+        throw new AssertionError(`Expected function to throw for toThrowErrorMatchingSnapshot()`);
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      const expectedSnap = snapshotContext.nextSnapshot(hint);
+      const pass = expectedSnap !== undefined && matchesVitestSnapshot(msg, expectedSnap);
+      if (!pass && snapshotContext.updateSnapshots && typeof snapshotContext.writeSnapshot === 'function') {
+        snapshotContext.writeSnapshot(snapshotContext.lastKey, prettyFormatSnapshot(msg));
+        return;
+      }
+      if (expectedSnap === undefined) {
+        throw new AssertionError(`Snapshot "${snapshotContext.lastKey}" not found in .snap file (run with -u to write)`, {
+          operator: 'toThrowErrorMatchingSnapshot',
+        });
+      }
+      assertCond(pass, `Thrown error snapshot "${snapshotContext.lastKey}" did not match`, {
+        actual: msg,
+        expected: expectedSnap,
+        operator: 'toThrowErrorMatchingSnapshot',
       });
     },
     toThrowErrorMatchingInlineSnapshot(expectedSnap) {
