@@ -100,7 +100,15 @@ export class EdgeRunner {
       let coverage = null;
       if (this.config.coverage) {
         const rawCov = await this.pool.collectAllCoverage();
-        coverage = aggregateCoverage(rawCov, { rootDir: this.config.rootDir });
+        coverage = aggregateCoverage(rawCov, {
+          rootDir: this.config.rootDir,
+          transformOptions: {
+            transpiler: this.config.transpiler,
+            jsx: this.config.jsx,
+            jsxImportSource: this.config.jsxImportSource,
+            rootDir: this.config.rootDir,
+          },
+        });
       }
 
       const telemetry = this.telemetry.finish();

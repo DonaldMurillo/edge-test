@@ -14,17 +14,26 @@ const COMPAT_FALLBACK_PATTERNS = [
   /window is not defined/i,
   /HTMLElement is not defined/i,
   /does not provide an export named/i,
+  /Export '.*' is not defined in module/i,
   /Cannot assign to read only property .* of object '\[object Module\]'/i,
+  /Cannot redefine property:/i,
+  /Cannot resolve package/i,
   /requires a transpiler/i,
+  /Unexpected token '<'/i,
+  /specifier\.startsWith is not a function/i,
+  /ERR_EDGE_MEMORY_LIMIT/i,
 ];
 
 function compilePatternList(patterns = []) {
   return (patterns || []).map((pat) => {
     if (pat instanceof RegExp) return (rel) => pat.test(rel);
-    const s = String(pat).replace(/^\*\*\//, '');
+    const rawPat = String(pat);
+    const hasLeadingDoubleStar = rawPat.startsWith('**/');
+    const s = hasLeadingDoubleStar ? rawPat.slice(3) : rawPat;
     if (s.includes('*')) {
+      const prefix = hasLeadingDoubleStar ? '(?:^|.*/)' : '^';
       const re = new RegExp(
-        '^' +
+        prefix +
           s
             .replace(/[.+^${}()|[\]\\]/g, '\\$&')
             .replace(/\*\*/g, '.*')
@@ -67,12 +76,12 @@ export function saveHybridFallbackCache(cacheDir, entries) {
 
 /**
  * Classify a discovered test file into `fast` (edge-test V8 Isolate pool)
- * or `heavy` (Vitest / Node fallback lane) with a clear, inspectable reason.
+ * or `heavy` (Vitest / Jest / Node fallback lane) with a clear, inspectable reason.
  */
 export function classifyTestFile(
   entry,
   config,
-  { heavyMatchers = [], fastMatchers = [], fallbackMemo = {}, hasEsbuild = false, hasDom = false, overlay = null } = {}
+  { heavyMatchers = [], fastMatchers = [], fallbackMemo = {}, hasEsbuild = false, hasDom = false, domKind = null, overlay = null } = {}
 ) {
   const rel = entry.relPath.replace(/\\/g, '/');
 
@@ -90,6 +99,11 @@ export function classifyTestFile(
   }
   if (fastMatchers.some((fn) => fn(rel))) {
     return { lane: 'fast', reason: 'config:fastPatterns' };
+  }
+
+  // Vitest Browser Mode (real Chromium/Playwright) always delegates to Vitest
+  if (config.autoBrowserMode) {
+    return { lane: 'heavy', reason: 'vitest:browser-mode' };
   }
 
   const ext = path.extname(entry.filePath).toLowerCase();
@@ -121,21 +135,47 @@ export function classifyTestFile(
   const canTranspile = !isJsx || ((config.transpiler === 'esbuild' || config.transpiler === 'auto') && hasEsbuild);
   const canFastDom = config.fastDom !== false && hasDom && canTranspile;
 
-  // 3. Deep CJS loader patching / hoisted module mocking / E2E Playwright always go to heavy lane
+  // 3. Deep CJS loader patching, E2E Playwright, Babel macros, and custom Vite virtual plugins -> heavy lane
   if (/from\s+['"](?:@playwright\/test|playwright|@vue\/test-utils)/.test(source)) {
     return { lane: 'heavy', reason: 'import:browser-dom' };
   }
   if (/\brequire\s*\(\s*['"](?:proxyquire|rewire)['"]\s*\)|from\s+['"](?:proxyquire|rewire)['"]/.test(source)) {
     return { lane: 'heavy', reason: 'import:cjs-loader-hook' };
   }
+  if (/(?:from|import\s*\()\s*['"][^'"]+\.macro(?:\.[a-z]+)?['"]/.test(source)) {
+    return { lane: 'heavy', reason: 'bundler:babel-macro' };
+  }
+  if (/(?:from|import\s*\()\s*['"](?:virtual:[^'"]+|[^'"]+\?(?:raw|inline|url|worker)|[^'"]+\.(?:css|scss|sass|less|svg|png|jpg|webp))['"]/.test(source)) {
+    return { lane: 'heavy', reason: 'bundler:virtual-import' };
+  }
+  if (Array.isArray(config.autoVirtualPrefixes) && config.autoVirtualPrefixes.length > 0) {
+    for (const prefix of config.autoVirtualPrefixes) {
+      if (source.includes(`'${prefix}`) || source.includes(`"${prefix}`)) {
+        return { lane: 'heavy', reason: 'bundler:virtual-import' };
+      }
+    }
+  }
+  if (ext === '.js' && /<[A-Z][A-Za-z0-9]*(?:\s+[^>]*|\/?)>/.test(source) && !/^\s*\/\//m.test('')) {
+    // Raw JSX inside a plain .js file requires Babel/Jest JSX-in-.js transform
+    if (/(?:return\s*\(?\s*<[A-Za-z]|render\(\s*<[A-Za-z])/.test(source)) {
+      return { lane: 'heavy', reason: 'ext:.js:raw-jsx' };
+    }
+  }
   if (/\bvi\.hoisted\s*\(/.test(source) && /\bvi\.mock\s*\(/.test(source)) {
     return { lane: 'heavy', reason: 'vitest:hoisted-mock' };
+  }
+  // Hoisted factory module mocks alongside static ESM imports need bundler AST hoisting
+  if (
+    /^\s*import\s+/m.test(source) &&
+    /(?:^|[\n;])\s*(?:vi|jest)\.mock\s*\(\s*['"][^'"]+['"]\s*,/m.test(source)
+  ) {
+    return { lane: 'heavy', reason: 'bundler:hoisted-factory-mock' };
   }
 
   // 4. Explicit `@edge-env dom|happy-dom|jsdom` directive
   if (entry.directives?.environment && entry.directives.environment !== 'node') {
     if (canFastDom) {
-      return { lane: 'fast', reason: `fast:dom-isolate`, environment: entry.directives.environment };
+      return { lane: 'fast', reason: 'fast:dom-isolate', environment: entry.directives.environment };
     }
     return { lane: 'heavy', reason: `directive:@edge-env:${entry.directives.environment}` };
   }
@@ -143,26 +183,35 @@ export function classifyTestFile(
   // 5. Browser / DOM environment pragmas (`@vitest-environment happy-dom|jsdom`)
   const envPragma = head.match(/@(?:vitest|jest)-environment\s+([a-zA-Z0-9_-]+)/);
   if (envPragma && envPragma[1] !== 'node') {
-    if (envPragma[1] === 'happy-dom' && canFastDom) {
-      return { lane: 'fast', reason: 'fast:dom-isolate', environment: 'happy-dom' };
+    const reqEnv = envPragma[1];
+    if ((reqEnv === 'happy-dom' || reqEnv === 'jsdom') && canFastDom) {
+      return { lane: 'fast', reason: 'fast:dom-isolate', environment: reqEnv };
     }
-    return { lane: 'heavy', reason: `pragma:${envPragma[1]}` };
+    return { lane: 'heavy', reason: `pragma:${reqEnv}` };
   }
 
-  // 6. React Testing Library / DOM imports: run in fast V8 Isolate DOM lane when happy-dom + esbuild exist!
+  // 6. React Testing Library / DOM imports: promote to fast pooled-DOM isolate lane when happy-dom or jsdom + transpiler exist
   if (/from\s+['"](?:@testing-library\/|jsdom|happy-dom)/.test(source)) {
     if (canFastDom && /from\s+['"]@testing-library\//.test(source)) {
-      return { lane: 'fast', reason: 'fast:dom-isolate', environment: 'dom' };
+      const targetEnv =
+        config.environment && config.environment !== 'node' ? config.environment : domKind || 'dom';
+      return { lane: 'fast', reason: 'fast:dom-isolate', environment: targetEnv };
     }
     return { lane: 'heavy', reason: 'import:browser-dom' };
   }
 
-  // 7. JSX / TSX handling: route to heavy unless host esbuild transpiler is active
+  // 7. JSX / TSX handling: route to heavy unless host transpiler is active
   if (isJsx) {
     if (!canTranspile) {
       return { lane: 'heavy', reason: `ext:${ext}:no-transpiler` };
     }
-    return { lane: 'fast', reason: `fast:esbuild-${ext.slice(1)}` };
+    const targetEnv =
+      config.environment && config.environment !== 'node' && canFastDom ? config.environment : undefined;
+    return {
+      lane: 'fast',
+      reason: targetEnv ? 'fast:dom-isolate' : `fast:esbuild-${ext.slice(1)}`,
+      ...(targetEnv ? { environment: targetEnv } : {}),
+    };
   }
 
   return { lane: 'fast', reason: 'pure-js-ts' };
@@ -177,7 +226,12 @@ export function partitionTestFiles(entries, config, fallbackMemo = {}, { overlay
   const hasEsbuild = Boolean(
     (config.transpiler === 'esbuild' || config.transpiler === 'auto') && resolveHostTranspiler(config.rootDir)
   );
-  const hasDom = Boolean(config.fastDom !== false && resolveHostDom(config.rootDir, 'happy-dom'));
+  const resolvedDom =
+    config.fastDom !== false
+      ? resolveHostDom(config.rootDir, config.environment && config.environment !== 'node' ? config.environment : 'dom')
+      : null;
+  const hasDom = Boolean(resolvedDom);
+  const domKind = resolvedDom?.kind || null;
 
   const fast = [];
   const heavy = [];
@@ -190,6 +244,7 @@ export function partitionTestFiles(entries, config, fallbackMemo = {}, { overlay
       fallbackMemo,
       hasEsbuild,
       hasDom,
+      domKind,
       overlay,
     });
     routingReasons[decision.reason] = (routingReasons[decision.reason] || 0) + 1;
@@ -204,8 +259,20 @@ export function partitionTestFiles(entries, config, fallbackMemo = {}, { overlay
   return { fast, heavy, routingReasons };
 }
 
+function findBinWalkingUp(rootDir, binName) {
+  let dir = path.resolve(rootDir);
+  while (true) {
+    const candidate = path.join(dir, 'node_modules', '.bin', binName);
+    if (fs.existsSync(candidate)) return candidate;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
 /**
- * Locate the heavy-lane runner binary (`vitest` walking up from rootDir, or fallback `node --test`).
+ * Locate the heavy-lane runner binary (`vitest`, `jest`, or fallback `node --test`).
  */
 export function detectHeavyRunner(rootDir, config = {}) {
   const preferred = config.heavyRunner || 'auto';
@@ -213,21 +280,23 @@ export function detectHeavyRunner(rootDir, config = {}) {
     return { kind: 'node', bin: process.execPath };
   }
 
-  if (preferred === 'auto' || preferred === 'vitest') {
-    let dir = path.resolve(rootDir);
-    while (true) {
-      const candidate = path.join(dir, 'node_modules', '.bin', 'vitest');
-      if (fs.existsSync(candidate)) {
-        return { kind: 'vitest', bin: candidate };
-      }
-      const parent = path.dirname(dir);
-      if (parent === dir) break;
-      dir = parent;
-    }
-    if (preferred === 'vitest') {
-      throw new Error(`Heavy runner "vitest" was requested, but no node_modules/.bin/vitest was found from "${rootDir}".`);
-    }
+  if (preferred === 'vitest') {
+    const bin = findBinWalkingUp(rootDir, 'vitest');
+    if (bin) return { kind: 'vitest', bin };
+    throw new Error(`Heavy runner "vitest" was requested, but no node_modules/.bin/vitest was found from "${rootDir}".`);
   }
+
+  if (preferred === 'jest') {
+    const bin = findBinWalkingUp(rootDir, 'jest');
+    if (bin) return { kind: 'jest', bin };
+    throw new Error(`Heavy runner "jest" was requested, but no node_modules/.bin/jest was found from "${rootDir}".`);
+  }
+
+  // 'auto': check vitest first, then jest, then node:test
+  const vitestBin = findBinWalkingUp(rootDir, 'vitest');
+  if (vitestBin) return { kind: 'vitest', bin: vitestBin };
+  const jestBin = findBinWalkingUp(rootDir, 'jest');
+  if (jestBin) return { kind: 'jest', bin: jestBin };
 
   return { kind: 'node', bin: process.execPath };
 }
@@ -265,20 +334,31 @@ export async function runHeavyLane(heavyEntries, config) {
   const detected = detectHeavyRunner(config.rootDir, config);
   const t0 = performance.now();
 
-  if (detected.kind === 'vitest') {
+  if (detected.kind === 'vitest' || detected.kind === 'jest') {
     const outFile = path.join(
       os.tmpdir(),
       `edge-test-heavy-${process.pid}-${crypto.randomBytes(4).toString('hex')}.json`
     );
     const relFiles = heavyEntries.map((e) => e.relPath);
-    const args = [
-      'run',
-      '--reporter=json',
-      `--outputFile=${outFile}`,
-      `--maxWorkers=${Math.max(1, config.isolates || 2)}`,
-      ...(Array.isArray(config.heavyRunnerArgs) ? config.heavyRunnerArgs : []),
-      ...relFiles,
-    ];
+    const args =
+      detected.kind === 'vitest'
+        ? [
+            'run',
+            '--reporter=json',
+            `--outputFile=${outFile}`,
+            `--maxWorkers=${Math.max(1, config.isolates || 2)}`,
+            ...(Array.isArray(config.heavyRunnerArgs) ? config.heavyRunnerArgs : []),
+            ...relFiles,
+          ]
+        : [
+            '--json',
+            `--outputFile=${outFile}`,
+            '--no-coverage',
+            `--maxWorkers=${Math.max(1, config.isolates || 2)}`,
+            '--runTestsByPath',
+            ...(Array.isArray(config.heavyRunnerArgs) ? config.heavyRunnerArgs : []),
+            ...relFiles,
+          ];
 
     const heavyEnv = buildSandboxEnv(process.env, {
       policy: config.envPolicy || 'sanitize',
@@ -307,8 +387,8 @@ export async function runHeavyLane(heavyEntries, config) {
       }
     }
 
-    const files = normalizeVitestJson(parsed, heavyEntries, config.rootDir, execRes);
-    return { files, wallMs, runner: 'vitest', exitCode: execRes.exitCode };
+    const files = normalizeVitestJson(parsed, heavyEntries, config.rootDir, execRes, detected.kind);
+    return { files, wallMs, runner: detected.kind, exitCode: execRes.exitCode };
   }
 
   // Fallback: Node 22 built-in `node --test`
@@ -457,7 +537,7 @@ function spawnCapture(cmd, args, { cwd, env, timeoutMs = 120000 }) {
   });
 }
 
-function normalizeVitestJson(parsed, heavyEntries, rootDir, execRes) {
+function normalizeVitestJson(parsed, heavyEntries, rootDir, execRes, runnerLabel = 'vitest') {
   const byAbs = new Map();
   if (parsed && Array.isArray(parsed.testResults)) {
     for (const tr of parsed.testResults) {
@@ -470,7 +550,7 @@ function normalizeVitestJson(parsed, heavyEntries, rootDir, execRes) {
     if (!tr) {
       return {
         jobId: `heavy_${entry.relPath}`,
-        isolateId: 'heavy:vitest',
+        isolateId: `heavy:${runnerLabel}`,
         filePath: entry.filePath,
         relPath: entry.relPath,
         isolationMode: 'heavy-lane',
@@ -481,8 +561,8 @@ function normalizeVitestJson(parsed, heavyEntries, rootDir, execRes) {
           name: 'HeavyLaneError',
           code: 'ERR_HEAVY_RUNNER',
           message: execRes.timedOut
-            ? 'Heavy lane (vitest) timed out'
-            : `Heavy lane (vitest) produced no JSON result (exit=${execRes.exitCode}): ${(execRes.stderr || execRes.stdout).slice(-300).trim()}`,
+            ? `Heavy lane (${runnerLabel}) timed out`
+            : `Heavy lane (${runnerLabel}) produced no JSON result (exit=${execRes.exitCode}): ${(execRes.stderr || execRes.stdout).slice(-300).trim()}`,
           stack: '',
         },
         console: [],
@@ -525,14 +605,14 @@ function normalizeVitestJson(parsed, heavyEntries, rootDir, execRes) {
       tr.status === 'failed' && tests.every((t) => t.status !== 'failed')
         ? {
             name: 'HeavyLaneFileError',
-            message: String(tr.message || 'File failed to load in heavy lane (vitest)').slice(0, 1200),
+            message: String(tr.message || `File failed to load in heavy lane (${runnerLabel})`).slice(0, 1200),
             stack: '',
           }
         : null;
 
     return {
       jobId: `heavy_${entry.relPath}`,
-      isolateId: 'heavy:vitest',
+      isolateId: `heavy:${runnerLabel}`,
       filePath: entry.filePath,
       relPath: entry.relPath,
       isolationMode: 'heavy-lane',

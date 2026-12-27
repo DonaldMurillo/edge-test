@@ -34,7 +34,12 @@ export function discoverTestFiles(targets = [], config, { overlay = null } = {})
         ? new Set(overlay.deleted.map((p) => path.resolve(rootDir, p)))
         : null;
 
-  const inputs = targets.length > 0 ? targets : [rootDir];
+  const inputs =
+    targets.length > 0
+      ? targets
+      : Array.isArray(config.autoTargets) && config.autoTargets.length > 0
+        ? config.autoTargets
+        : [rootDir];
 
   for (const target of inputs) {
     const abs = path.resolve(rootDir, target);

@@ -21,13 +21,14 @@ export {
   recycleDaemonIsolates,
 } from './daemon/daemon-client.mjs';
 export { loadConfig, DEFAULT_CONFIG, parseFileDirectives } from './config.mjs';
+export { discoverProjectConfig } from './auto-config.mjs';
 export { discoverTestFiles } from './discovery.mjs';
 export { BytecodeCache } from './compiler/bytecode-cache.mjs';
 export { transformSource, detectModuleFormat, resolveHostEsbuild, resolveHostTranspiler } from './compiler/transformer.mjs';
 export { createIsolatedRealm, buildSandboxEnv } from './sandbox/realm.mjs';
 export { createDomEnvironment, resolveHostDom, createDomPool } from './sandbox/dom-env.mjs';
 export { createVendorCjsPool } from './loader/vendor-pool.mjs';
-export { aggregateCoverage, formatLcovReport } from './coordinator/coverage.mjs';
+export { aggregateCoverage, formatLcovReport, decodeSourceMapLineTable } from './coordinator/coverage.mjs';
 export { EdgeVFS } from './sandbox/vfs.mjs';
 export { EdgeClock } from './sandbox/clock.mjs';
 export { EdgeNetwork } from './sandbox/network.mjs';

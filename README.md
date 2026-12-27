@@ -32,7 +32,7 @@ Zero npm dependencies · Warm `v8::Isolate` pools · Sub-ms `v8::Context` realms
 - [Where It Shines vs. Known Limitations](#where-it-shines-vs-known-limitations)
 - [How the Architecture Works](#how-the-architecture-works)
 - [Benchmarks (16 Real Open-Source Repos)](#benchmarks-16-real-open-source-repos)
-- [Hybrid Auto-Router (`--hybrid`)](#hybrid-auto-router---hybrid)
+- [Hybrid Auto-Router (`--hybrid`) & Zero-Config Auto-Discovery](#hybrid-auto-router---hybrid--zero-config-auto-discovery)
 - [Always-On Warm Daemon & Remote Offloading (`--remote`)](#always-on-warm-daemon--remote-offloading---remote)
 - [Writing Tests & Inline Directives](#writing-tests--inline-directives)
 - [CLI Reference & Programmatic API](#cli-reference--programmatic-api)
@@ -274,13 +274,23 @@ Thrown completely blind at 6 additional repos spanning React state, browser DOM 
 
 ---
 
-## Hybrid Auto-Router (`--hybrid`)
+## Hybrid Auto-Router (`--hybrid`) & Zero-Config Auto-Discovery
 
-Real repositories rarely consist of 100% pure JS/TS. `--hybrid` automatically partitions each run into two lanes and merges them into one unified report:
+Real repositories rarely consist of 100% pure JS/TS — and developers shouldn't have to rewrite their existing config just to try `edge-test`. In `--hybrid` mode (enabled by default via `autoConfig: 'hybrid'`), `edge-test` statically discovers your project's `vitest.config.*`, `vite.config.*`, `jest.config.*`, `package.json#jest`, and `tsconfig.json`/`jsconfig.json` (extracting `paths`/`alias`, `setupFiles`, `environment`, test `dir`, custom Vite virtual prefixes, and heavy runner) with **zero manual flags**, then partitions files into two lanes and merges them into one unified report:
 
-- **Fast Lane (`edge-test` warm V8 Isolate pool)**: pure JS/TS unit & logic tests, `.tsx`/`.jsx` (via host `esbuild`), and React/`happy-dom`/`@testing-library/react` component integration tests (`fast:dom-isolate` when host `happy-dom` + `esbuild` exist; opt out with `--no-fast-dom`).
-- **Heavy Lane (auto-detected `vitest` or `node --test`)**: files with `@vitest-environment jsdom`, `.vue`/`.svelte`, `@vue/test-utils`, `playwright`, `proxyquire`, `vi.hoisted`, or explicit `// @edge-lane heavy` directives.
-- **Dynamic Auto-Fallback**: compatibility errors hit in the fast lane automatically re-run in the heavy lane and are memoized in `.edge-test-cache/hybrid-heavy-cache.json`.
+- **Fast Lane (`edge-test` warm V8 Isolate pool)**: pure JS/TS unit & logic tests, `.tsx`/`.jsx` (via host `esbuild`/`@swc/core`), and React Component/DOM integration tests using **warm-pooled `jsdom` or `happy-dom`** (`fast:dom-isolate`, ~2–3 ms per-file DOM reset; opt out with `--no-fast-dom`).
+- **Heavy Lane (auto-detected `vitest`, `jest`, or `node --test`)**: files that hit true bundler or spec boundaries — Babel macros (`*.macro`), custom Vite virtual modules/asset imports (`?raw`, `?inline`, custom plugin prefixes), raw JSX inside `.js` files, hoisted factory `vi.mock`/`jest.mock`, Vitest Browser Mode, `.vue`/`.svelte`, `playwright`, `proxyquire`, `vi.hoisted`, or explicit `// @edge-lane heavy` directives.
+- **Dynamic Auto-Fallback**: unexpected compatibility errors in the fast lane automatically re-run in the heavy lane and are memoized in `.edge-test-cache/hybrid-heavy-cache.json` so subsequent runs skip retries.
+- **Zero-Dep SourceMap v3 Coverage (`--coverage`)**: transpiled `.tsx`/`.jsx`/`.ts` files are remapped back to original 1-based source lines via a built-in zero-dependency VLQ SourceMap v3 decoder (verified on `react-hook-form`'s `controller.test.tsx`: all 95 transpiled source files remapped with exact original line coverage & `lcov.info`).
+
+**Zero-Config `--hybrid --hybrid-parallel` Drop-In Results (zero `targets`, `alias`, `setupFiles`, or `environment` flags passed):**
+
+| Repo (Existing Config Auto-Discovered) | Native Baseline | Auto-Split (Fast / Heavy) | `edge-test --hybrid` (Hybrid Wall / Total) | Speedup | Test Parity |
+|---|---:|---|---:|---:|---:|
+| **`juliencrn/usehooks-ts`** *(Vitest `jsdom`)* | 16.60 s | **29 fast** (`dom-isolate`) / 0 heavy | **3.39 s / 4.80 s** | **3.46×–4.90×** | **158 / 164 (96.3%)** |
+| **`pmndrs/zustand` + `--coverage`** *(Vitest + `tsconfig`)* | 9.76 s | **13 fast** / 1 heavy (`vitest`) | **4.42 s / 6.35 s** *(95.3% line cov)* | **1.54×–2.21×** | **263 / 298 (88.3%)** |
+| **`pmndrs/valtio`** *(Vitest + `tsconfig` + `compiler:` plugin)* | 33.91 s | **45 fast** / 4 heavy (`vitest`) | **17.29 s / 20.00 s** | **1.70×–1.96×** | **1,029 / 1,035 (99.4%)** |
+| **`downshift-js/downshift`** *(Jest + Babel `is.macro`)* | 22.56 s | **25 fast** (4.53 s) / 60 heavy (`jest`) | 26.92 s *(Run 1; 24 memoized fallbacks)* | 0.84× *(Run 1)* | **968 / 968 (100.0%)** |
 
 **Measured on `vuejs/core` (131 mixed files: 120 pure-Node + 11 `@vitest-environment jsdom`):**
 
@@ -388,10 +398,10 @@ Isolate & Sandbox:
   --cache-dir <path>       Custom L2 bytecode cache dir (or EDGE_TEST_CACHE_DIR)
 
 Hybrid & Transpiler:
-  --hybrid                 Auto-route pure JS/TS vs DOM/JSX/SFC heavy lane
+  --hybrid                 Zero-config auto-discovery + fast/heavy lane routing
   --hybrid-parallel        Run fast lane and heavy lane concurrently
-  --heavy-runner <kind>    auto (vitest if installed else node:test) | vitest | node
-  --transpiler <mode>      native (default) | auto | esbuild
+  --heavy-runner <kind>    auto (vitest/jest/node:test) | vitest | jest | node
+  --transpiler <mode>      native (default) | auto | esbuild | swc
   --jsx-import-source <p>  JSX import source for .tsx/.jsx (e.g. react, hono/jsx)
 
 Daemon & Remote Offloading:
@@ -411,7 +421,7 @@ Execution & Reporting:
   --bail                   Stop after first failure
   --repeat <n>             Repeat discovered files N times
   --shard <idx/total>      Deterministic sharding (e.g. --shard 1/4)
-  --coverage               V8 Inspector block/line/function coverage
+  --coverage               V8 Inspector coverage with zero-dep SourceMap v3 & LCOV
   --reporter <type>        spec (default) | tap | json | junit | html
   --report-file <path>     Write report output to file
   --watch, -w              Warm-pool watch mode with reverse-dep invalidation

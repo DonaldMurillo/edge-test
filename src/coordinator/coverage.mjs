@@ -1,15 +1,95 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { transformSource } from '../compiler/transformer.mjs';
+
+const VLQ_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const VLQ_LOOKUP = new Int8Array(128).fill(-1);
+for (let i = 0; i < VLQ_CHARS.length; i += 1) {
+  VLQ_LOOKUP[VLQ_CHARS.charCodeAt(i)] = i;
+}
+
+/**
+ * Zero-dependency SourceMap v3 VLQ decoder returning a Map<compiledLine1Based, originalLine1Based>.
+ */
+export function decodeSourceMapLineTable(mapJsonOrObj) {
+  if (!mapJsonOrObj) return null;
+  let parsed;
+  try {
+    parsed = typeof mapJsonOrObj === 'string' ? JSON.parse(mapJsonOrObj) : mapJsonOrObj;
+  } catch {
+    return null;
+  }
+  const mappings = parsed?.mappings;
+  if (typeof mappings !== 'string' || mappings.length === 0) return null;
+
+  const lineMap = new Map();
+  let genLine = 1;
+  let origLine = 0; // 0-based cumulative in SourceMap v3
+  let i = 0;
+  const len = mappings.length;
+
+  const readVlq = () => {
+    let result = 0;
+    let shift = 0;
+    while (i < len) {
+      const code = mappings.charCodeAt(i++);
+      const digit = code < 128 ? VLQ_LOOKUP[code] : -1;
+      if (digit === -1) break;
+      result += (digit & 31) << shift;
+      shift += 5;
+      if ((digit & 32) === 0) {
+        const neg = (result & 1) === 1;
+        const val = result >> 1;
+        return neg ? -val : val;
+      }
+    }
+    return 0;
+  };
+
+  while (i < len) {
+    const ch = mappings.charCodeAt(i);
+    if (ch === 59) {
+      // ';' -> next generated line
+      genLine += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === 44) {
+      // ',' -> next segment
+      i += 1;
+      continue;
+    }
+    // Field 0: generated column
+    readVlq();
+    if (i >= len || mappings.charCodeAt(i) === 44 || mappings.charCodeAt(i) === 59) continue;
+    // Field 1: source index
+    readVlq();
+    if (i >= len || mappings.charCodeAt(i) === 44 || mappings.charCodeAt(i) === 59) continue;
+    // Field 2: original line delta
+    origLine += readVlq();
+    if (!lineMap.has(genLine) && origLine >= 0) {
+      lineMap.set(genLine, origLine + 1);
+    }
+    if (i >= len || mappings.charCodeAt(i) === 44 || mappings.charCodeAt(i) === 59) continue;
+    // Field 3: original column
+    readVlq();
+    if (i >= len || mappings.charCodeAt(i) === 44 || mappings.charCodeAt(i) === 59) continue;
+    // Field 4: optional name index
+    readVlq();
+  }
+
+  return lineMap.size > 0 ? lineMap : null;
+}
 
 /**
  * V8 Inspector Precise Block Coverage Aggregator.
  *
  * Merges `Profiler.takePreciseCoverage` script reports across all V8 Isolates
- * (including recycled & cordon isolates) and maps byte-offset block counts to
- * accurate line, function, and branch coverage per project source file.
+ * (including recycled & cordon isolates), lazily remaps transpiled `.tsx`/`.jsx`/`.ts`
+ * byte offsets via SourceMap v3 VLQ tables, and computes line, function, and branch coverage.
  */
-export function aggregateCoverage(rawScripts, { rootDir, excludeTests = true } = {}) {
+export function aggregateCoverage(rawScripts, { rootDir, excludeTests = true, transformOptions = null } = {}) {
   const absRoot = path.resolve(rootDir);
   /** @type {Map<string, Array<object>>} */
   const byFile = new Map();
@@ -48,12 +128,39 @@ export function aggregateCoverage(rawScripts, { rootDir, excludeTests = true } =
 
   for (const [filePath, scriptList] of Array.from(byFile.entries()).sort(([a], [b]) => a.localeCompare(b))) {
     const source = fs.readFileSync(filePath, 'utf8');
-    const lineStarts = computeLineStarts(source);
-    const totalLineCount = lineStarts.length;
+    const origLineStarts = computeLineStarts(source);
+    const totalLineCount = origLineStarts.length;
 
-    // Build character-level hit array (0 = not executable/unhit, >0 = hit, -1 = explicitly uncovered branch)
-    // Start with line states: null = non-code/whitespace, 0 = uncovered, >0 = covered
-    const lineHit = new Map(); // lineNum (1-based) -> max count
+    // Lazily obtain SourceMap v3 line remapping only for transpiled files (.tsx/.jsx or esbuild-transformed .ts)
+    let offsetLineStarts = origLineStarts;
+    let compiledToOrigLine = null;
+    if (transformOptions && transformOptions.transpiler && transformOptions.transpiler !== 'native') {
+      const ext = path.extname(filePath).toLowerCase();
+      const needsMap =
+        ext === '.tsx' ||
+        ext === '.jsx' ||
+        ((ext === '.ts' || ext === '.mts' || ext === '.cts') && transformOptions.transpiler === 'esbuild');
+      if (needsMap) {
+        try {
+          const compiled = transformSource(filePath, source, {
+            ...transformOptions,
+            rootDir: absRoot,
+            sourcemap: true,
+          });
+          if (compiled?.sourceMap) {
+            const decoded = decodeSourceMapLineTable(compiled.sourceMap);
+            if (decoded) {
+              offsetLineStarts = computeLineStarts(compiled.code);
+              compiledToOrigLine = decoded;
+            }
+          }
+        } catch {
+          // Fall back to direct source line offsets
+        }
+      }
+    }
+
+    const lineHit = new Map(); // origLineNum (1-based) -> max count
     const funcSeen = new Map(); // startOffset:endOffset -> max count
     const branchSeen = new Map(); // startOffset:endOffset -> max count
 
@@ -88,13 +195,24 @@ export function aggregateCoverage(rawScripts, { rootDir, excludeTests = true } =
         return a.startOffset - b.startOffset;
       });
 
-      const scriptLineCounts = new Map();
+      const scriptCompiledCounts = new Map();
       for (const r of allRanges) {
         if (r.endOffset <= r.startOffset) continue;
-        const startLine = offsetToLine(lineStarts, r.startOffset);
-        const endLine = offsetToLine(lineStarts, Math.max(r.startOffset, r.endOffset - 1));
+        const startLine = offsetToLine(offsetLineStarts, r.startOffset);
+        const endLine = offsetToLine(offsetLineStarts, Math.max(r.startOffset, r.endOffset - 1));
         for (let ln = startLine; ln <= endLine; ln += 1) {
-          scriptLineCounts.set(ln, r.count);
+          scriptCompiledCounts.set(ln, r.count);
+        }
+      }
+
+      const scriptLineCounts = compiledToOrigLine ? new Map() : scriptCompiledCounts;
+      if (compiledToOrigLine) {
+        for (const [compLn, cnt] of scriptCompiledCounts) {
+          const mapped = compiledToOrigLine.get(compLn);
+          if (mapped !== undefined && mapped >= 1 && mapped <= totalLineCount) {
+            const prevMapped = scriptLineCounts.get(mapped);
+            scriptLineCounts.set(mapped, prevMapped === undefined ? cnt : Math.max(prevMapped, cnt));
+          }
         }
       }
 
@@ -143,6 +261,7 @@ export function aggregateCoverage(rawScripts, { rootDir, excludeTests = true } =
     const entry = {
       file: path.relative(absRoot, filePath),
       filePath,
+      sourceMapped: Boolean(compiledToOrigLine),
       lines: {
         total: fileLinesTotal,
         covered: fileLinesCovered,

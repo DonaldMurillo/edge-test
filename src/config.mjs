@@ -2,9 +2,11 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { discoverProjectConfig } from './auto-config.mjs';
 
 export const DEFAULT_CONFIG = Object.freeze({
   rootDir: process.cwd(),
+  autoConfig: 'hybrid', // 'hybrid' (auto-discover vitest/jest/tsconfig when --hybrid) | true | false
   include: ['**/*.test.{js,mjs,cjs,ts,mts,cts}', '**/*.spec.{js,mjs,cjs,ts,mts,cts}'],
   exclude: ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/build/**', '**/.edge-test-cache/**'],
 
@@ -113,12 +115,46 @@ export async function loadConfig(overrides = {}) {
     }
   }
 
+  const cleanOverrides = stripUndefined(overrides);
+  const autoSetting = cleanOverrides.autoConfig ?? fileConfig.autoConfig ?? DEFAULT_CONFIG.autoConfig;
+  const wantHybrid = Boolean(cleanOverrides.hybrid ?? fileConfig.hybrid ?? DEFAULT_CONFIG.hybrid);
+  const shouldAutoDiscover = autoSetting === true || (autoSetting === 'hybrid' && wantHybrid);
+
+  let autoDetected = null;
+  const autoPatch = {};
+  if (shouldAutoDiscover) {
+    autoDetected = discoverProjectConfig(rootDir);
+    if (autoDetected.environment) autoPatch.environment = autoDetected.environment;
+    if (autoDetected.transpiler) autoPatch.transpiler = autoDetected.transpiler;
+    if (autoDetected.globals !== undefined) autoPatch.globals = autoDetected.globals;
+    if (autoDetected.heavyRunner) autoPatch.heavyRunner = autoDetected.heavyRunner;
+    if (autoDetected.setupFiles.length > 0) autoPatch.setupFiles = autoDetected.setupFiles;
+    if (Object.keys(autoDetected.alias).length > 0) autoPatch.alias = autoDetected.alias;
+    if (autoDetected.exclude.length > 0) {
+      autoPatch.exclude = Array.from(new Set([...DEFAULT_CONFIG.exclude, ...autoDetected.exclude]));
+    }
+    if (autoDetected.targets.length > 0) autoPatch.autoTargets = autoDetected.targets;
+    if (autoDetected.browserMode) autoPatch.autoBrowserMode = true;
+    if (autoDetected.customVirtualPrefixes.length > 0) {
+      autoPatch.autoVirtualPrefixes = autoDetected.customVirtualPrefixes;
+    }
+  }
+
   const merged = {
     ...DEFAULT_CONFIG,
+    ...autoPatch,
     ...fileConfig,
-    ...stripUndefined(overrides),
+    ...cleanOverrides,
+    alias: {
+      ...(autoPatch.alias || {}),
+      ...(fileConfig.alias || {}),
+      ...(cleanOverrides.alias || {}),
+    },
     rootDir,
   };
+  if (autoDetected) {
+    merged._autoConfigSources = autoDetected.sources;
+  }
 
   if (!merged.daemonToken && process.env.EDGE_TEST_TOKEN) {
     merged.daemonToken = process.env.EDGE_TEST_TOKEN;

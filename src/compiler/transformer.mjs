@@ -190,7 +190,7 @@ function hasCjsSyntax(source) {
   return /\b(?:module\.exports|exports\.[A-Za-z_$]|require\s*\()/.test(source);
 }
 
-function runHostTranspiler(backend, filePath, rawSource, { ext, isJsx, jsxMode, jsxImportSource }) {
+function runHostTranspiler(backend, filePath, rawSource, { ext, isJsx, jsxMode, jsxImportSource, sourcemap = false }) {
   if (backend.kind === 'esbuild') {
     const loader = ext === '.tsx' ? 'tsx' : ext === '.jsx' ? 'jsx' : 'ts';
     const esOpts = {
@@ -198,18 +198,21 @@ function runHostTranspiler(backend, filePath, rawSource, { ext, isJsx, jsxMode, 
       target: 'node22',
       sourcefile: filePath,
       tsconfigRaw: { compilerOptions: { useDefineForClassFields: false } },
+      ...(sourcemap ? { sourcemap: 'external' } : {}),
     };
     if (isJsx) {
       esOpts.jsx = jsxMode;
       if (jsxImportSource) esOpts.jsxImportSource = jsxImportSource;
     }
-    return backend.mod.transformSync(rawSource, esOpts).code;
+    const res = backend.mod.transformSync(rawSource, esOpts);
+    return { code: res.code, map: sourcemap ? res.map || null : null };
   }
 
   if (backend.kind === 'swc') {
     const isTs = ext === '.ts' || ext === '.tsx' || ext === '.mts' || ext === '.cts';
     const swcOpts = {
       filename: filePath,
+      ...(sourcemap ? { sourceMaps: true } : {}),
       jsc: {
         target: 'es2022',
         parser: isTs
@@ -229,7 +232,8 @@ function runHostTranspiler(backend, filePath, rawSource, { ext, isJsx, jsxMode, 
       },
       module: { type: 'es6' },
     };
-    return backend.mod.transformSync(rawSource, swcOpts).code;
+    const res = backend.mod.transformSync(rawSource, swcOpts);
+    return { code: res.code, map: sourcemap ? res.map || null : null };
   }
 
   // Fallback: TypeScript compiler API (`ts.transpileModule`)
@@ -238,6 +242,7 @@ function runHostTranspiler(backend, filePath, rawSource, { ext, isJsx, jsxMode, 
     target: ts.ScriptTarget?.ES2022 ?? 9,
     module: ts.ModuleKind?.ESNext ?? 99,
     useDefineForClassFields: false,
+    ...(sourcemap ? { sourceMap: true } : {}),
     jsx:
       jsxMode === 'transform'
         ? (ts.JsxEmit?.React ?? 2)
@@ -246,7 +251,8 @@ function runHostTranspiler(backend, filePath, rawSource, { ext, isJsx, jsxMode, 
     isolatedModules: true,
     ...(jsxImportSource ? { jsxImportSource } : {}),
   };
-  return ts.transpileModule(rawSource, { fileName: filePath, compilerOptions }).outputText;
+  const res = ts.transpileModule(rawSource, { fileName: filePath, compilerOptions });
+  return { code: res.outputText, map: sourcemap ? res.sourceMapText || null : null };
 }
 
 /**
@@ -259,6 +265,7 @@ export function transformSource(filePath, rawSource, options = {}) {
   const transpiler = options.transpiler || 'native';
   const jsxMode = options.jsx || 'automatic';
   const jsxImportSource = options.jsxImportSource || null;
+  const wantSourceMap = Boolean(options.sourcemap);
   const searchRoot = options.rootDir || path.dirname(filePath);
 
   const isJsx = JSX_EXTENSIONS.has(ext);
@@ -284,17 +291,21 @@ export function transformSource(filePath, rawSource, options = {}) {
     .slice(0, 24);
 
   let code = rawSource;
+  let sourceMap = null;
   let transformed = false;
   let usedTranspiler = 'none';
 
   if (useHostTranspiler) {
     if (hostBackend) {
-      code = runHostTranspiler(hostBackend, filePath, rawSource, {
+      const res = runHostTranspiler(hostBackend, filePath, rawSource, {
         ext,
         isJsx,
         jsxMode,
         jsxImportSource,
+        sourcemap: wantSourceMap,
       });
+      code = res.code;
+      sourceMap = res.map;
       transformed = true;
       usedTranspiler = hostBackend.kind;
     } else if (isJsx) {
@@ -347,6 +358,7 @@ export function transformSource(filePath, rawSource, options = {}) {
   return {
     filePath,
     code,
+    sourceMap,
     format,
     transformed,
     usedTranspiler,
