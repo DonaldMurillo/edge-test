@@ -4,6 +4,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createEdgeRunner } from '../coordinator/runner.mjs';
+import { formatLcovReport } from '../coordinator/coverage.mjs';
 import { discoverTestFiles } from '../discovery.mjs';
 
 const FULL_INVALIDATION_BASENAMES = new Set([
@@ -181,6 +182,8 @@ export class EdgeDaemonServer {
       totalIncrementalRuns: 0,
       totalRemoteOverlayRuns: 0,
       totalFilesExecuted: 0,
+      totalFastFilesExecuted: 0,
+      totalHeavyFilesExecuted: 0,
       totalErrors: 0,
       recycledIsolatesTotal: 0,
       lastRunAt: null,
@@ -385,6 +388,21 @@ export class EdgeDaemonServer {
       }
     }
 
+    let coverageThresholds;
+    if (payload.coverageThresholds && typeof payload.coverageThresholds === 'object' && !Array.isArray(payload.coverageThresholds)) {
+      coverageThresholds = {};
+      for (const k of ['lines', 'functions', 'branches']) {
+        const v = payload.coverageThresholds[k];
+        if (v !== undefined && v !== null) {
+          const num = Number(v);
+          if (!Number.isFinite(num) || num < 0 || num > 100) {
+            throw new HttpError(400, `Invalid coverageThresholds.${k}: expected number between 0 and 100`);
+          }
+          coverageThresholds[k] = num;
+        }
+      }
+    }
+
     return {
       targets,
       changedFiles,
@@ -393,7 +411,8 @@ export class EdgeDaemonServer {
       full: Boolean(payload.full),
       hybrid: typeof payload.hybrid === 'boolean' ? payload.hybrid : undefined,
       hybridParallel: typeof payload.hybridParallel === 'boolean' ? payload.hybridParallel : undefined,
-      coverage: typeof payload.coverage === 'boolean' ? payload.coverage : undefined,
+      coverage: typeof payload.coverage === 'boolean' ? payload.coverage : (coverageThresholds && Object.keys(coverageThresholds).length > 0 ? true : undefined),
+      coverageThresholds,
       grep: payload.grep !== undefined ? payload.grep : undefined,
       bail: payload.bail !== undefined ? Boolean(payload.bail) : undefined,
       repeat: payload.repeat !== undefined ? Number(payload.repeat) : undefined,
@@ -408,6 +427,7 @@ export class EdgeDaemonServer {
     const prevHybrid = this.runner.config.hybrid;
     const prevHybridParallel = this.runner.config.hybridParallel;
     const prevCoverage = this.runner.config.coverage;
+    const prevCoverageThresholds = this.runner.config.coverageThresholds;
 
     if (typeof req.hybrid === 'boolean') {
       this.runner.config.hybrid = req.hybrid;
@@ -417,6 +437,12 @@ export class EdgeDaemonServer {
     }
     if (typeof req.coverage === 'boolean') {
       this.runner.config.coverage = req.coverage;
+    }
+    if (req.coverageThresholds) {
+      this.runner.config.coverageThresholds = {
+        ...(prevCoverageThresholds || {}),
+        ...req.coverageThresholds,
+      };
     }
 
     if (overlay) {
@@ -527,12 +553,21 @@ export class EdgeDaemonServer {
       };
 
       const result = await this.runner.run(effectiveTargets, { runOverrides, overlay });
-      this.stats.totalFilesExecuted += result.summary?.totalFiles || 0;
+      const totalExec = result.summary?.totalFiles || 0;
+      this.stats.totalFilesExecuted += totalExec;
+      if (result.hybrid?.enabled) {
+        this.stats.totalFastFilesExecuted += result.hybrid.fastFiles || 0;
+        this.stats.totalHeavyFilesExecuted += result.hybrid.heavyFiles || 0;
+      } else {
+        this.stats.totalFastFilesExecuted += totalExec;
+      }
       this.stats.lastRunAt = Date.now();
       const daemonWallMs = Number((performance.now() - t0).toFixed(2));
+      const lcov = result.coverage ? formatLcovReport(result.coverage) : undefined;
 
       return {
         ...result,
+        ...(lcov ? { lcov } : {}),
         config: sanitizePublicConfig(result.config || this.runner.config),
         daemon: {
           pid: process.pid,
@@ -549,6 +584,7 @@ export class EdgeDaemonServer {
       this.runner.config.hybrid = prevHybrid;
       this.runner.config.hybridParallel = prevHybridParallel;
       this.runner.config.coverage = prevCoverage;
+      this.runner.config.coverageThresholds = prevCoverageThresholds;
     }
   }
 
@@ -617,6 +653,12 @@ export class EdgeDaemonServer {
       '# HELP edge_test_files_executed_total Total test files executed across all runs.',
       '# TYPE edge_test_files_executed_total counter',
       `edge_test_files_executed_total ${this.stats.totalFilesExecuted}`,
+      '# HELP edge_test_fast_files_executed_total Total test files executed on the warm V8 Isolate fast lane.',
+      '# TYPE edge_test_fast_files_executed_total counter',
+      `edge_test_fast_files_executed_total ${this.stats.totalFastFilesExecuted}`,
+      '# HELP edge_test_heavy_files_executed_total Total test files routed to the Vitest/Jest/Node heavy lane.',
+      '# TYPE edge_test_heavy_files_executed_total counter',
+      `edge_test_heavy_files_executed_total ${this.stats.totalHeavyFilesExecuted}`,
       '# HELP edge_test_errors_total Total HTTP 5xx server errors.',
       '# TYPE edge_test_errors_total counter',
       `edge_test_errors_total ${this.stats.totalErrors}`,

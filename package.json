@@ -12,7 +12,9 @@
     "bin/",
     "src/",
     "docs/",
+    "action.yml",
     "Dockerfile",
+    "LICENSE",
     "README.md"
   ],
   "bin": {
@@ -27,9 +29,19 @@
     "test:isolation": "node ./bin/edge-test.mjs test/isolation",
     "test:compat": "node ./bin/edge-test.mjs test/compat",
     "test:integration": "node --test test/integration/*.test.mjs",
+    "test:doctor": "node ./bin/edge-test.mjs doctor test/unit test/isolation test/compat",
     "test:junit": "node ./bin/edge-test.mjs test/unit test/isolation test/compat --reporter=junit",
     "test:coverage": "node ./bin/edge-test.mjs test/unit test/isolation test/compat --coverage",
-    "bench": "node ./benchmarks/run-benchmark.mjs"
+    "bench": "node ./benchmarks/run-benchmark.mjs",
+    "prepublishOnly": "npm test && npm run test:doctor"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DonaldMurillo/edge-test.git"
+  },
+  "homepage": "https://github.com/DonaldMurillo/edge-test#readme",
+  "bugs": {
+    "url": "https://github.com/DonaldMurillo/edge-test/issues"
   },
   "keywords": [
     "test-runner",
@@ -38,6 +50,9 @@
     "sandbox",
     "nodejs",
     "bytecode-cache",
+    "hybrid-testing",
+    "vitest",
+    "jest",
     "testing"
   ],
   "license": "MIT"

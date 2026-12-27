@@ -16,6 +16,7 @@ import {
   runTests,
   startDaemon,
   runViaDaemon,
+  getDaemonMetrics,
   loadConfig,
 } from '../../src/index.mjs';
 
@@ -259,8 +260,56 @@ describe('Unified Hybrid LCOV Coverage, Thresholds, Doctor/Explain & Hybrid Daem
       assert.equal(heavyPlan.mode, 'incremental');
       assert.equal(heavyPlan.targets.length, 1);
       assert.ok(heavyPlan.targets[0].endsWith('heavy.test.mjs'));
+
+      // Verify daemon streams full serialized LCOV (`DA:` hits), enforces coverageThresholds over HTTP,
+      // and exposes fast/heavy file counters in Prometheus /metrics.
+      const covRun = await runViaDaemon(clientConfig, {
+        targets: ['src/fast.test.mjs'],
+        full: true,
+        hybrid: false,
+        coverage: true,
+        coverageThresholds: { lines: 10 },
+      });
+      assert.equal(covRun.ok, true);
+      assert.equal(typeof covRun.lcov, 'string');
+      assert.match(covRun.lcov, /SF:src\/fast-lib\.mjs/);
+      assert.match(covRun.lcov, /DA:1,\d+/);
+
+      const metrics = await getDaemonMetrics(clientConfig);
+      assert.match(metrics, /edge_test_fast_files_executed_total [1-9]/);
+      assert.match(metrics, /edge_test_heavy_files_executed_total [1-9]/);
     } finally {
       if (daemon) await daemon.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('auto-scales DOM+coverage budgets unless explicitly overridden and excludes Playwright E2E dir', async () => {
+    const tmp = makeTmpRepo();
+    try {
+      fs.mkdirSync(path.join(tmp, 'e2e'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'playwright.config.ts'), `export default { testDir: './e2e' };\n`);
+      fs.writeFileSync(path.join(tmp, 'e2e/app.spec.ts'), `import { test } from '@playwright/test';\n`);
+      fs.writeFileSync(path.join(tmp, 'unit.test.mjs'), `import { test, expect } from 'edge:test';\ntest('ok', () => expect(1).toBe(1));\n`);
+
+      const report = await diagnoseProject([], { rootDir: tmp });
+      assert.equal(report.routing.totalFiles, 1);
+      assert.equal(report.files[0].relPath, 'unit.test.mjs');
+
+      const autoDomCov = await loadConfig({ rootDir: tmp, environment: 'jsdom', coverage: true });
+      assert.ok(autoDomCov.memoryLimitMb >= 256);
+      assert.ok(autoDomCov.cpuLimitMs >= 5000);
+
+      const explicitOverride = await loadConfig({
+        rootDir: tmp,
+        environment: 'jsdom',
+        coverage: true,
+        memoryLimitMb: 96,
+        cpuLimitMs: 400,
+      });
+      assert.equal(explicitOverride.memoryLimitMb, 96);
+      assert.equal(explicitOverride.cpuLimitMs, 400);
+    } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });

@@ -473,10 +473,11 @@ Even as an experimental runner, the daemon and sandbox ship with hardened defaul
 - **Security controls**: constant-time Bearer token auth (`crypto.timingSafeEqual`), non-loopback bind guard, host `process.env` secret sanitization (`--env-policy=sanitize`), VFS `realpath` symlink-escape protection, path-traversal & git-ref injection rejection, response config secret redaction, bounded LRU caches, queue backpressure (`429`), and graceful `SIGTERM` connection draining.
 - **Ops endpoints**: `GET /health` (liveness), `GET /ready` (readiness), `GET /status` (telemetry), and `GET /metrics` (Prometheus text exposition).
 - **Included templates & docs**:
+  - [`action.yml`](./action.yml) — reusable Composite GitHub Action (`uses: DonaldMurillo/edge-test@main`) with automatic L2 V8 bytecode caching, Job Summary `doctor` breakdown, JUnit XML, and unified LCOV coverage gates
   - [`docs/PRODUCTION.md`](./docs/PRODUCTION.md) — full architecture, multi-tenant security boundaries, and VM / Cloud Run / GKE guides
   - [`Dockerfile`](./Dockerfile) — slim non-root `node:22-slim` image with `/health` check and dedicated `EDGE_TEST_CACHE_DIR`
   - [`deploy/docker-compose.yml`](./deploy/docker-compose.yml) — read-only repo mount (`:ro`), persistent L2 bytecode volume, `cap_drop: [ALL]`
-  - [`deploy/github-actions-hybrid.yml`](./deploy/github-actions-hybrid.yml) — GitHub Actions workflow for Hybrid CI + Remote Daemon offloading + JUnit XML upload
+  - [`deploy/github-actions-hybrid.yml`](./deploy/github-actions-hybrid.yml) — GitHub Actions workflow for Hybrid CI + Remote Daemon offloading + JUnit XML & LCOV upload
 
 ---
 

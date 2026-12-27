@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    name: Node 22 Self-Test, Integration, Coverage & Pack Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run full self-hosted & integration test suite
+        run: npm test
+
+      - name: Run doctor dry-run diagnostic
+        run: npm run test:doctor
+
+      - name: Run V8 coverage & LCOV smoke check
+        run: |
+          node ./bin/edge-test.mjs test/unit test/isolation test/compat --coverage --coverage-lines 40
+          test -s coverage/lcov.info
+
+      - name: Verify zero-dependency npm package tarball
+        run: npm pack --dry-run

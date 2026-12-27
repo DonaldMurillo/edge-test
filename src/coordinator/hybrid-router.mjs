@@ -745,6 +745,23 @@ function normalizeVitestJson(parsed, heavyEntries, rootDir, execRes, runnerLabel
   return heavyEntries.map((entry) => {
     const tr = byAbs.get(path.resolve(entry.filePath));
     if (!tr) {
+      if (parsed && parsed.success === true && execRes.exitCode === 0 && !execRes.timedOut) {
+        return {
+          jobId: `heavy_${entry.relPath}`,
+          isolateId: `heavy:${runnerLabel}`,
+          filePath: entry.filePath,
+          relPath: entry.relPath,
+          isolationMode: 'heavy-lane',
+          lane: 'heavy',
+          laneReason: entry.laneReason || 'heavy',
+          skippedByHeavyRunner: true,
+          tests: [],
+          fileError: null,
+          console: [],
+          dependencies: [entry.filePath],
+          metrics: { wallTimeUs: 0, cpuTimeUs: 0, bootTimeUs: 0, compileTimeUs: 0, modulesLoaded: 0, contextsCreated: 0 },
+        };
+      }
       return {
         jobId: `heavy_${entry.relPath}`,
         isolateId: `heavy:${runnerLabel}`,

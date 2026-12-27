@@ -376,7 +376,8 @@ function renderReport(result, opts) {
     try {
       const covDir = path.resolve(result.config?.rootDir || process.cwd(), result.config?.coverageDir || 'coverage');
       fs.mkdirSync(covDir, { recursive: true });
-      fs.writeFileSync(path.join(covDir, 'lcov.info'), formatLcovReport(result.coverage), 'utf8');
+      const lcovContent = typeof result.lcov === 'string' ? result.lcov : formatLcovReport(result.coverage);
+      fs.writeFileSync(path.join(covDir, 'lcov.info'), lcovContent, 'utf8');
       fs.writeFileSync(
         path.join(covDir, 'coverage-summary.json'),
         JSON.stringify(result.coverage, null, 2),
@@ -483,6 +484,7 @@ async function handleClientCommand(targets, opts) {
       hybrid: opts.hybrid,
       hybridParallel: opts.hybridParallel,
       coverage: opts.coverage,
+      coverageThresholds: opts.coverageThresholds,
       grep: opts.grep,
       bail: opts.bail,
       repeat: opts.repeat,

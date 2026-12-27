@@ -105,15 +105,28 @@ How it works:
 
 ## 5. CI/CD Consumption & Observability
 
-### JUnit XML Reports
+### Reusable GitHub Action (`action.yml`) & JUnit / Unified LCOV Reports
 
-Generate CI-native JUnit XML reports for GitHub Actions, GitLab CI, Jenkins, or Cloud Build:
+Drop `uses: DonaldMurillo/edge-test@main` into any Node 22 GitHub Actions workflow — no `npm install edge-test` required. It automatically caches `.edge-test-cache` (L2 V8 bytecode + hybrid memo), appends a `doctor` routing breakdown to the GitHub Job Summary, emits JUnit XML, and merges fast-lane V8 SourceMap v3 + heavy-lane Vitest/Jest LCOV into `coverage/lcov.info`:
 
-```bash
-edge-test --hybrid --hybrid-parallel --reporter=junit --report-file=reports/junit.xml
+```yaml
+- uses: DonaldMurillo/edge-test@main
+  with:
+    hybrid: "true"
+    hybrid-parallel: "true"
+    coverage: "true"
+    coverage-lines: "80"
+    reporter: junit
+    report-file: reports/junit.xml
 ```
 
-See [deploy/github-actions-hybrid.yml](../deploy/github-actions-hybrid.yml) for a ready-to-use GitHub Actions workflow covering both direct Hybrid CI and thin Remote Daemon offloading.
+Or invoke directly from any CI system (GitLab CI, Jenkins, Buildkite, Cloud Build):
+
+```bash
+edge-test --hybrid --hybrid-parallel --coverage --coverage-lines 80 --reporter=junit --report-file=reports/junit.xml
+```
+
+See [deploy/github-actions-hybrid.yml](../deploy/github-actions-hybrid.yml) for a complete workflow covering both direct Hybrid CI and thin Remote Daemon offloading (note: `POST /run` includes pre-serialized `lcov` in JSON responses so `edge-test client --remote ... --coverage` writes a full local `coverage/lcov.info`).
 
 ### HTTP Operations & Prometheus Metrics
 
@@ -121,9 +134,9 @@ See [deploy/github-actions-hybrid.yml](../deploy/github-actions-hybrid.yml) for 
 | :--- | :---: | :--- |
 | `GET /health` | No | Liveness probe (`200` when alive; never leaks `rootDir` or `pid` to unauthenticated callers) |
 | `GET /ready` | No | Readiness probe (`200` when warm isolates are ready & not draining; `503` otherwise) |
-| `GET /status` | Yes | Detailed JSON telemetry (uptime, queue depth, per-isolate heap & context counts, bytecode cache) |
-| `GET /metrics` | Yes | Prometheus text exposition format (`edge_test_runs_total`, `edge_test_incremental_runs_total`, `edge_test_remote_overlay_runs_total`, `edge_test_isolates_ready`, `edge_test_isolates_recycled_total`, `edge_test_shared_bytecode_bytes`, `edge_test_process_rss_bytes`, etc.) |
-| `POST /run` | Yes | Execute full, incremental, hybrid, or remote CoW overlay test runs |
+| `GET /status` | Yes | Detailed JSON telemetry (uptime, environment, autoConfigSources, queue depth, per-isolate heap & context counts, bytecode cache) |
+| `GET /metrics` | Yes | Prometheus text exposition format (`edge_test_runs_total`, `edge_test_incremental_runs_total`, `edge_test_remote_overlay_runs_total`, `edge_test_fast_files_executed_total`, `edge_test_heavy_files_executed_total`, `edge_test_isolates_ready`, `edge_test_isolates_recycled_total`, `edge_test_shared_bytecode_bytes`, `edge_test_process_rss_bytes`, etc.) |
+| `POST /run` | Yes | Execute full, incremental, hybrid, or remote CoW overlay test runs (with optional unified `coverage`, `lcov`, and `coverageThresholds`) |
 | `POST /invalidate` | Yes | Invalidate cached sources after a local git pull/checkout |
 | `POST /recycle` | Yes | Trigger live rolling V8 Isolate slot rotation |
 | `POST /shutdown` | Yes | Graceful drain and daemon exit |

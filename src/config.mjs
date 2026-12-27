@@ -168,6 +168,18 @@ export async function loadConfig(overrides = {}) {
     merged._autoConfigSources = autoDetected.sources;
   }
 
+  // Sensible auto-budgets when DOM (jsdom/happy-dom) or V8 Inspector coverage is active,
+  // unless the user explicitly configured memoryLimitMb or cpuLimitMs.
+  const hasExplicitMem = cleanOverrides.memoryLimitMb !== undefined || fileConfig.memoryLimitMb !== undefined;
+  const hasExplicitCpu = cleanOverrides.cpuLimitMs !== undefined || fileConfig.cpuLimitMs !== undefined;
+  const usesDom = merged.environment !== 'node' || Boolean(merged.hybrid && merged.fastDom !== false && autoDetected?.environment && autoDetected.environment !== 'node');
+  if (!hasExplicitMem && (usesDom || merged.coverage)) {
+    merged.memoryLimitMb = Math.max(merged.memoryLimitMb, usesDom ? 256 : 192);
+  }
+  if (!hasExplicitCpu && (usesDom || merged.coverage)) {
+    merged.cpuLimitMs = Math.max(merged.cpuLimitMs, usesDom && merged.coverage ? 5000 : usesDom ? 3000 : 2500);
+  }
+
   if (!merged.daemonToken && process.env.EDGE_TEST_TOKEN) {
     merged.daemonToken = process.env.EDGE_TEST_TOKEN;
   }

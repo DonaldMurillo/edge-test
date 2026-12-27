@@ -1,0 +1,133 @@
+name: "edge-test Hybrid V8 Isolate Runner"
+description: "Run Node.js/TypeScript/React test suites on warm V8 Isolates with zero-config --hybrid Vitest/Jest routing, L2 bytecode caching, and unified LCOV coverage."
+branding:
+  icon: "zap"
+  color: "orange"
+
+inputs:
+  targets:
+    description: "Space-separated test paths or directories (leave empty for auto-discovery)"
+    required: false
+    default: ""
+  working-directory:
+    description: "Project directory to run tests in"
+    required: false
+    default: "."
+  hybrid:
+    description: "Enable zero-config --hybrid fast/heavy auto-routing"
+    required: false
+    default: "true"
+  hybrid-parallel:
+    description: "Run fast V8 Isolate lane and heavy Vitest/Jest lane concurrently"
+    required: false
+    default: "true"
+  coverage:
+    description: "Collect unified V8 (SourceMap v3) + heavy-lane LCOV coverage"
+    required: false
+    default: "false"
+  coverage-lines:
+    description: "Minimum line coverage percentage threshold (0-100)"
+    required: false
+    default: ""
+  coverage-functions:
+    description: "Minimum function coverage percentage threshold (0-100)"
+    required: false
+    default: ""
+  coverage-branches:
+    description: "Minimum branch coverage percentage threshold (0-100)"
+    required: false
+    default: ""
+  reporter:
+    description: "Output reporter (spec, junit, json, tap, html)"
+    required: false
+    default: "junit"
+  report-file:
+    description: "Path to write formatted report file"
+    required: false
+    default: "reports/edge-test-junit.xml"
+  cache:
+    description: "Cache .edge-test-cache (L2 V8 bytecode + hybrid routing memo) across CI runs"
+    required: false
+    default: "true"
+  doctor-summary:
+    description: "Append an edge-test doctor routing breakdown to the GitHub Job Summary"
+    required: false
+    default: "true"
+  extra-args:
+    description: "Additional CLI flags passed directly to edge-test"
+    required: false
+    default: ""
+
+outputs:
+  lcov-path:
+    description: "Path to unified coverage/lcov.info when coverage is enabled"
+    value: ${{ inputs.working-directory }}/coverage/lcov.info
+  report-path:
+    description: "Path to generated report file"
+    value: ${{ inputs.report-file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Restore L2 V8 Bytecode Cache & Hybrid Routing Memo
+      if: inputs.cache == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ${{ inputs.working-directory }}/.edge-test-cache
+        key: edge-test-v8-${{ runner.os }}-${{ hashFiles('**/package-lock.json', '**/pnpm-lock.yaml', '**/yarn.lock') }}
+        restore-keys: |
+          edge-test-v8-${{ runner.os }}-
+
+    - name: Run edge-test
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ACTION_BIN: ${{ github.action_path }}/bin/edge-test.mjs
+        IN_TARGETS: ${{ inputs.targets }}
+        IN_HYBRID: ${{ inputs.hybrid }}
+        IN_HYBRID_PARALLEL: ${{ inputs.hybrid-parallel }}
+        IN_COVERAGE: ${{ inputs.coverage }}
+        IN_COV_LINES: ${{ inputs.coverage-lines }}
+        IN_COV_FUNCS: ${{ inputs.coverage-functions }}
+        IN_COV_BRANCHES: ${{ inputs.coverage-branches }}
+        IN_REPORTER: ${{ inputs.reporter }}
+        IN_REPORT_FILE: ${{ inputs.report-file }}
+        IN_DOCTOR: ${{ inputs.doctor-summary }}
+        IN_EXTRA: ${{ inputs.extra-args }}
+      run: |
+        set -euo pipefail
+        ARGS=()
+        if [ -n "$IN_TARGETS" ]; then
+          read -r -a TARGET_ARR <<< "$IN_TARGETS"
+          ARGS+=("${TARGET_ARR[@]}")
+        fi
+        if [ "$IN_DOCTOR" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          DOCTOR_JSON=$(node "$ACTION_BIN" doctor "${ARGS[@]}" --json || true)
+          if [ -n "$DOCTOR_JSON" ]; then
+            node -e '
+              const d = JSON.parse(process.argv[1]);
+              const r = d.routing || {};
+              const ac = d.autoConfig || {};
+              const cap = d.capabilities || {};
+              console.log("## ⚡ edge-test Hybrid Routing Summary\n");
+              console.log(`- **Auto-discovered:** ${(ac.sources || []).join(", ") || "defaults"} (\`env=${ac.environment}\`, \`${ac.aliasCount || 0}\` aliases)`);
+              console.log(`- **Capabilities:** \`transpiler=${cap.transpiler}\` · \`dom=${(cap.domEngines || []).join(",") || "none"}\` · \`heavy=${cap.heavyRunner}\` · \`heavyCov=${cap.heavyCoverageProvider || "none"}\``);
+              console.log(`- **Lane Split:** **${r.fastFiles || 0} fast** (${r.fastPct || 0}%) / **${r.heavyFiles || 0} heavy** (${r.heavyPct || 0}%) across ${r.totalFiles || 0} files\n`);
+            ' "$DOCTOR_JSON" >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+        fi
+
+        if [ "$IN_HYBRID" = "true" ]; then ARGS+=(--hybrid); fi
+        if [ "$IN_HYBRID_PARALLEL" = "true" ]; then ARGS+=(--hybrid-parallel); fi
+        if [ "$IN_COVERAGE" = "true" ]; then ARGS+=(--coverage); fi
+        if [ -n "$IN_COV_LINES" ]; then ARGS+=("--coverage-lines=$IN_COV_LINES"); fi
+        if [ -n "$IN_COV_FUNCS" ]; then ARGS+=("--coverage-functions=$IN_COV_FUNCS"); fi
+        if [ -n "$IN_COV_BRANCHES" ]; then ARGS+=("--coverage-branches=$IN_COV_BRANCHES"); fi
+        if [ -n "$IN_REPORTER" ]; then ARGS+=("--reporter=$IN_REPORTER"); fi
+        if [ -n "$IN_REPORT_FILE" ]; then ARGS+=("--report-file=$IN_REPORT_FILE"); fi
+        if [ -n "$IN_EXTRA" ]; then
+          read -r -a EXTRA_ARR <<< "$IN_EXTRA"
+          ARGS+=("${EXTRA_ARR[@]}")
+        fi
+
+        node "$ACTION_BIN" "${ARGS[@]}"

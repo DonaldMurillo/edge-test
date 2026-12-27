@@ -85,8 +85,8 @@ const vendorPool = createVendorCjsPool();
 let inspectorSession = null;
 let inspectorPost = null;
 
-async function ensureCoverageStarted() {
-  if (!baseConfig.coverage || inspectorSession) return;
+async function ensureCoverageStarted(enabled = baseConfig.coverage) {
+  if (!enabled || inspectorSession) return;
   inspectorSession = new inspector.Session();
   inspectorSession.connect();
   inspectorPost = (method, params = {}) =>
@@ -119,6 +119,10 @@ async function executeFileJob(job) {
   const { jobId, filePath, relPath, directives = {}, effectiveConfig, overlay = null } = job;
   const runConfig = { ...baseConfig, ...effectiveConfig, ...directives };
   const isolationMode = runConfig.isolation || 'context';
+
+  if (runConfig.coverage && !inspectorSession) {
+    await ensureCoverageStarted(true);
+  }
 
   const fileWallStartNs = process.hrtime.bigint();
   const fileCpuStart = process.threadCpuUsage();

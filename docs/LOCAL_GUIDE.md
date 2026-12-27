@@ -104,19 +104,27 @@ edge-test --watch
 
 ---
 
-### Workflow 2: Hybrid Mode on Existing Vitest / Node Repos (`--hybrid`)
+### Workflow 2: Zero-Config Hybrid Mode on Existing Vitest / Jest / Node Repos (`--hybrid`)
 
-If your repo mixes **pure JS/TS unit tests** with **browser DOM (`jsdom` / `happy-dom`), React/Vue/Svelte component tests, or `proxyquire` tests**, use `--hybrid`:
+`edge-test --hybrid` statically auto-discovers your existing `vitest.config.*`, `vite.config.*`, `jest.config.*`, `package.json#jest`, `playwright.config.*`, and `tsconfig.json` (extracting `paths`/`alias`, `setupFiles`, `environment`, test `dir`, and heavy runner) with **zero manual flags**.
+
+Start with an instant zero-cost dry-run using `doctor`:
 
 ```bash
-# Auto-route pure JS/TS -> warm V8 isolates, DOM/JSX/SFC -> Vitest (or node:test)
-edge-test --hybrid
+# Dry-run: shows auto-discovered config, host DOM/transpiler/coverage capabilities, and fast/heavy split
+edge-test doctor
 
-# Run both lanes at the same time on multi-core laptops
+# Per-file routing explanation without executing any tests
+edge-test --hybrid --explain
+
+# Run both lanes in parallel (pure JS/TS + pooled jsdom/happy-dom in V8 isolates || Vitest/Jest heavy lane)
 edge-test --hybrid --hybrid-parallel
 
-# Also transpile .tsx/.jsx in the fast lane using your repo's own installed esbuild
-edge-test --hybrid --hybrid-parallel --transpiler=auto
+# Collect unified fast+heavy LCOV coverage and enforce CI thresholds
+edge-test --hybrid --hybrid-parallel --coverage --coverage-lines 80 --coverage-branches 75
+
+# Interactive warm watch mode (re-runs impacted React/DOM & pure tests in ~55–90 ms on save; keys: [a] all, [f] failed, [r] rerun, [q] quit)
+edge-test --watch --hybrid
 ```
 
 #### Pinning individual files to a lane
@@ -143,20 +151,20 @@ edge-test --hybrid --heavy-pattern "**/dom/**" --fast-pattern "**/pure/**"
 
 ### Workflow 3: Always-On Local Warm Daemon (Sub-Second Feedback)
 
-Instead of booting V8 isolates on every command, keep a local warm daemon running over a private `0600` Unix socket (`.edge-test-cache/daemon.sock`). After the first warmup run, single-file edits typically finish in **20–100 ms**:
+Instead of booting V8 isolates on every command, keep a local warm daemon running over a private `0600` Unix socket (`.edge-test-cache/daemon.sock`). After the first warmup run, single-file edits typically finish in **20–90 ms** — even for React `jsdom` hook suites:
 
 ```bash
-# 1. Start the background daemon automatically (if not running) and run the full suite once to warm the dependency graph
-edge-test client --auto-start --full
+# 1. Start the background daemon automatically (with --hybrid auto-discovery & pooled jsdom) and warm the reverse-dep graph
+edge-test client --auto-start --full --hybrid
 
 # 2. Edit a file, then run ONLY transitively impacted tests (uses `git status` / working-tree diff)
-edge-test client --changed
+edge-test client --changed --hybrid
 
-# 3. Run only tests impacted since a branch or commit
-edge-test client --since main
+# 3. Run only tests impacted since a branch or commit (with unified LCOV coverage + thresholds)
+edge-test client --since main --hybrid --coverage --coverage-lines 80
 
 # 4. Run tests impacted by one specific file (great for editor save hooks or AI coding agents)
-edge-test client --changed-file src/pricing/tax.ts
+edge-test client --changed-file src/pricing/tax.ts --hybrid
 ```
 
 Inspect, rotate, or stop the local daemon anytime:

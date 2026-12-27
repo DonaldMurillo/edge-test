@@ -56,6 +56,9 @@ export function discoverProjectConfig(rootDir) {
     }
   }
 
+  // 6. Auto-exclude Playwright E2E directory if playwright.config.* is present
+  readPlaywrightExclude(absRoot, detected);
+
   // Deduplicate lists
   detected.setupFiles = Array.from(new Set(detected.setupFiles));
   detected.exclude = Array.from(new Set(detected.exclude));
@@ -63,6 +66,24 @@ export function discoverProjectConfig(rootDir) {
   detected.customVirtualPrefixes = Array.from(new Set(detected.customVirtualPrefixes));
 
   return detected;
+}
+
+function readPlaywrightExclude(absRoot, detected) {
+  for (const name of ['playwright.config.ts', 'playwright.config.mts', 'playwright.config.js', 'playwright.config.mjs', 'playwright.config.cjs']) {
+    const fp = path.join(absRoot, name);
+    if (!fs.existsSync(fp)) continue;
+    try {
+      const src = fs.readFileSync(fp, 'utf8').replace(/\/\/[^\n]*/g, '');
+      const m = src.match(/\btestDir\s*:\s*['"]([^'"]+)['"]/);
+      const dir = m ? m[1].replace(/^\.\//, '').replace(/\/$/, '') : 'e2e';
+      if (dir && fs.existsSync(path.join(absRoot, dir))) {
+        detected.exclude.push(`**/${dir}/**`);
+      }
+    } catch {
+      // ignore unreadable playwright config
+    }
+    break;
+  }
 }
 
 function stripJsonCommentsAndTrailingCommas(raw) {
