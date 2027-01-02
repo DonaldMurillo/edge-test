@@ -110,32 +110,41 @@ export class IsolatedModuleLoader {
       return compiledCode;
     }
 
+    const masked = maskCommentsAndStrings(compiledCode);
+
     // 1. Factory-less auto-mocks: `vi.mock('./mod')` / `jest.mock('./mod')`
-    const autoMockRe = /(?:^|[\n;])\s*(?:jest|vi)\.mock\(\s*['"]([^'"]+)['"]\s*\)\s*;?/g;
+    const autoMockRe = /(?:^|[\n;])\s*(?:jest|vi)\.mock\(\s*(['"])[^'"]+\1\s*\)\s*;?/g;
     let m;
-    while ((m = autoMockRe.exec(compiledCode)) !== null) {
-      const spec = m[1];
-      if (!this.moduleMocks.has(spec)) {
+    while ((m = autoMockRe.exec(masked)) !== null) {
+      const origSeg = compiledCode.slice(m.index, m.index + m[0].length);
+      const specMatch = origSeg.match(/['"]([^'"]+)['"]/);
+      const spec = specMatch?.[1];
+      if (spec && !this.moduleMocks.has(spec)) {
         this.registerMock(spec, undefined, entryFilePath);
       }
     }
 
     // 2. Top-level self-contained factory mocks: `vi.mock('spec', () => ({ ... }))`
     // Skip files using `vi.hoisted(` because hoisted vars require full AST hoisting.
-    if (/\bvi\.hoisted\s*\(/.test(compiledCode)) {
+    if (/\bvi\.hoisted\s*\(/.test(masked)) {
       return compiledCode;
     }
 
-    const factoryHeaderRe = /(?:^|[\n;])([ \t]*)(?:jest|vi)\.mock\s*\(\s*(['"])([^'"]+)\2\s*,/g;
+    const factoryHeaderRe = /(?:^|[\n;])([ \t]*)(?:jest|vi)\.mock\s*\(\s*(['"])[^'"]+\2\s*,/g;
     let out = compiledCode;
     const replacements = [];
     let fm;
-    while ((fm = factoryHeaderRe.exec(compiledCode)) !== null) {
+    while ((fm = factoryHeaderRe.exec(masked)) !== null) {
       const callStart = fm.index + (fm[0].startsWith('\n') || fm[0].startsWith(';') ? 1 : 0);
       const openParenIdx = compiledCode.indexOf('(', callStart);
       const factoryStart = fm.index + fm[0].length;
       const closeParenIdx = findMatchingParen(compiledCode, openParenIdx);
       if (closeParenIdx === -1) continue;
+
+      const origHeader = compiledCode.slice(fm.index, factoryStart);
+      const specMatch = origHeader.match(/(['"])([^'"]+)\1/);
+      const spec = specMatch?.[2];
+      if (!spec) continue;
 
       const factorySrc = compiledCode.slice(factoryStart, closeParenIdx).trim();
       if (!factorySrc) continue;
@@ -146,7 +155,6 @@ export class IsolatedModuleLoader {
       }
       if (compiledCode[stmtEnd] === ';') stmtEnd += 1;
 
-      const spec = fm[3];
       const loader = this;
       const lazyFactory = async () => {
         const importOriginal = async () => loader.#loadActualExports(spec, entryFilePath);
@@ -203,7 +211,8 @@ export class IsolatedModuleLoader {
    * by wrapping the frozen native ESM namespace object in a live-binding configurable Proxy.
    */
   #wrapMutableEsmNamespaces(code) {
-    if (!/\bspyOn\s*\(/.test(code) || !/\bimport\s*\*\s*as\s+/.test(code)) {
+    const masked = maskCommentsAndStrings(code);
+    if (!/\bspyOn\s*\(/.test(masked) || !/\bimport\s*\*\s*as\s+/.test(masked)) {
       return code;
     }
 
@@ -265,14 +274,33 @@ export class IsolatedModuleLoader {
       };
     }
 
+    const nsImportRe = /(^|[\n;])([ \t]*)import\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s+(['"])[^'"]+\4\s*;?/g;
+    const edits = [];
+    let nm;
     let idx = 0;
-    return code.replace(
-      /(^|[\n;])([ \t]*)import\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s+(['"][^'"]+['"])\s*;?/g,
-      (_, lead, indent, ident, specLiteral) => {
-        const tmp = `__edge_ns_${idx++}`;
-        return `${lead}${indent}import * as ${tmp} from ${specLiteral}; const ${ident} = globalThis.__edgeMutableNs(${tmp});`;
-      }
-    );
+    while ((nm = nsImportRe.exec(masked)) !== null) {
+      const start = nm.index;
+      const end = start + nm[0].length;
+      const origMatch = code.slice(start, end);
+      const specMatch = origMatch.match(/(['"][^'"]+['"])/);
+      if (!specMatch) continue;
+      const lead = nm[1];
+      const indent = nm[2];
+      const ident = nm[3];
+      const tmp = `__edge_ns_${idx++}`;
+      edits.push({
+        start,
+        end,
+        replacement: `${lead}${indent}import * as ${tmp} from ${specMatch[1]}; const ${ident} = globalThis.__edgeMutableNs(${tmp});`,
+      });
+    }
+
+    let out = code;
+    for (let i = edits.length - 1; i >= 0; i -= 1) {
+      const { start, end, replacement } = edits[i];
+      out = out.slice(0, start) + replacement + out.slice(end);
+    }
+    return out;
   }
 
   async #buildAutoMockObject(specifier, referencingFilePath) {
@@ -1002,5 +1030,95 @@ function findMatchingParen(src, openIdx) {
     }
   }
   return -1;
+}
+
+/**
+ * Length-preserving masker that replaces comment bodies and string/template interiors
+ * with spaces (preserving newlines and outer quote chars) so lightweight regex scans
+ * never falsely match commented-out `vi.mock()` or `import * as` inside strings.
+ */
+function maskCommentsAndStrings(src) {
+  let out = '';
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let escaped = false;
+
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    if (inLineComment) {
+      if (ch === '\n') {
+        inLineComment = false;
+        out += '\n';
+      } else {
+        out += ' ';
+      }
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        out += '  ';
+        i += 1;
+      } else {
+        out += ch === '\n' ? '\n' : ' ';
+      }
+      continue;
+    }
+    if (inSingle || inDouble || inTemplate) {
+      if (escaped) {
+        escaped = false;
+        out += ch === '\n' ? '\n' : ' ';
+      } else if (ch === '\\') {
+        escaped = true;
+        out += ' ';
+      } else if (inSingle && ch === "'") {
+        inSingle = false;
+        out += "'";
+      } else if (inDouble && ch === '"') {
+        inDouble = false;
+        out += '"';
+      } else if (inTemplate && ch === '`') {
+        inTemplate = false;
+        out += '`';
+      } else {
+        out += ch === '\n' ? '\n' : ' ';
+      }
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      out += '  ';
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      out += '  ';
+      i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      out += "'";
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      out += '"';
+      continue;
+    }
+    if (ch === '`') {
+      inTemplate = true;
+      out += '`';
+      continue;
+    }
+    out += ch;
+  }
+  return out;
 }
 

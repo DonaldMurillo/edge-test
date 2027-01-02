@@ -237,31 +237,41 @@ export function prettyFormatSnapshot(val, indent = 0, seen = new Set()) {
 
 function matchesVitestSnapshot(received, expectedSnap) {
   if (expectedSnap === undefined) return false;
-  const dedented = dedentSnapshot(expectedSnap);
+  const dedented = dedentSnapshot(expectedSnap).replace(/\r\n/g, '\n');
   if (typeof received === 'string') {
-    const rawQuoted = `"${received}"`;
-    const jsonQuoted = JSON.stringify(received);
-    if (dedented === rawQuoted || dedented === jsonQuoted || dedented === received.trim()) {
+    const normalizedRecv = received.replace(/\r\n/g, '\n');
+    const rawQuoted = `"${normalizedRecv}"`;
+    const jsonQuoted = JSON.stringify(normalizedRecv);
+    if (dedented === rawQuoted || dedented === jsonQuoted || dedented === normalizedRecv) {
       return true;
     }
     if (dedented.startsWith('"') && dedented.endsWith('"')) {
       const inner = dedented.slice(1, -1);
-      if (inner === received || inner.replace(/\\"/g, '"').replace(/\\\\/g, '\\') === received) {
+      if (inner === normalizedRecv || inner.replace(/\\"/g, '"').replace(/\\\\/g, '\\') === normalizedRecv) {
         return true;
       }
     }
     return false;
   }
-  const pretty = prettyFormatSnapshot(received);
+  const pretty = prettyFormatSnapshot(received).replace(/\r\n/g, '\n');
   if (pretty === dedented) return true;
-  const formatted = fmt(received);
+  const formatted = fmt(received).replace(/\r\n/g, '\n');
   if (formatted === dedented) return true;
-  const norm = (s) => s.replace(/\s+/g, ' ').replace(/['"]/g, '"').trim();
-  return norm(pretty) === norm(dedented) || norm(formatted) === norm(dedented);
+  // Allow only trailing-comma formatting parity between Jest/Vitest object snapshots
+  const stripTrailingComma = (s) => s.replace(/,(\s*[\]}])/g, '$1');
+  return stripTrailingComma(pretty) === stripTrailingComma(dedented);
 }
 
-function makeMatchers(received, isNot = false, customMatchers = null, snapshotContext = null, customTesters = null) {
+function makeMatchers(
+  received,
+  isNot = false,
+  customMatchers = null,
+  snapshotContext = null,
+  customTesters = null,
+  onAssertion = null
+) {
   const assertCond = (pass, messageOrFn, extra = {}) => {
+    if (onAssertion) onAssertion();
     const ok = isNot ? !pass : pass;
     if (!ok) {
       const message = typeof messageOrFn === 'function' ? messageOrFn() : messageOrFn;
@@ -665,10 +675,12 @@ function makeMatchers(received, isNot = false, customMatchers = null, snapshotCo
       const expectedSnap = snapshotContext.nextSnapshot(hint);
       const pass = expectedSnap !== undefined && matchesVitestSnapshot(target, expectedSnap);
       if (!pass && snapshotContext.updateSnapshots && typeof snapshotContext.writeSnapshot === 'function') {
+        if (onAssertion) onAssertion();
         snapshotContext.writeSnapshot(snapshotContext.lastKey, prettyFormatSnapshot(target));
         return;
       }
       if (expectedSnap === undefined) {
+        if (onAssertion) onAssertion();
         throw new AssertionError(`Snapshot "${snapshotContext.lastKey}" not found in .snap file (run with -u to write)`, {
           operator: 'toMatchSnapshot',
         });
@@ -695,16 +707,19 @@ function makeMatchers(received, isNot = false, customMatchers = null, snapshotCo
         err = e;
       }
       if (!threw) {
+        if (onAssertion) onAssertion();
         throw new AssertionError(`Expected function to throw for toThrowErrorMatchingSnapshot()`);
       }
       const msg = err instanceof Error ? err.message : String(err);
       const expectedSnap = snapshotContext.nextSnapshot(hint);
       const pass = expectedSnap !== undefined && matchesVitestSnapshot(msg, expectedSnap);
       if (!pass && snapshotContext.updateSnapshots && typeof snapshotContext.writeSnapshot === 'function') {
+        if (onAssertion) onAssertion();
         snapshotContext.writeSnapshot(snapshotContext.lastKey, prettyFormatSnapshot(msg));
         return;
       }
       if (expectedSnap === undefined) {
+        if (onAssertion) onAssertion();
         throw new AssertionError(`Snapshot "${snapshotContext.lastKey}" not found in .snap file (run with -u to write)`, {
           operator: 'toThrowErrorMatchingSnapshot',
         });
@@ -871,33 +886,48 @@ function makeMatchers(received, isNot = false, customMatchers = null, snapshotCo
 
   Object.defineProperty(matchers, 'not', {
     get() {
-      return makeMatchers(received, !isNot, customMatchers, snapshotContext, customTesters);
+      return makeMatchers(received, !isNot, customMatchers, snapshotContext, customTesters, onAssertion);
     },
     configurable: true,
   });
 
   Object.defineProperty(matchers, 'resolves', {
     get() {
-      return createAsyncProxy(received, 'resolves', isNot);
+      return createAsyncProxy(received, 'resolves', isNot, {
+        customMatchers,
+        snapshotContext,
+        customTesters,
+        onAssertion,
+      });
     },
     configurable: true,
   });
 
   Object.defineProperty(matchers, 'rejects', {
     get() {
-      return createAsyncProxy(received, 'rejects', isNot);
+      return createAsyncProxy(received, 'rejects', isNot, {
+        customMatchers,
+        snapshotContext,
+        customTesters,
+        onAssertion,
+      });
     },
     configurable: true,
   });
 
   if (customMatchers) {
-    attachCustomMatchers(matchers, received, isNot, customMatchers);
+    attachCustomMatchers(matchers, received, isNot, customMatchers, onAssertion);
   }
 
   return matchers;
 }
 
-function createAsyncProxy(promiseOrVal, mode, isNot) {
+function createAsyncProxy(
+  promiseOrVal,
+  mode,
+  isNot,
+  { customMatchers = null, snapshotContext = null, customTesters = null, onAssertion = null } = {}
+) {
   const resolveTarget = () => {
     if (typeof promiseOrVal === 'function') {
       try {
@@ -922,32 +952,34 @@ function createAsyncProxy(promiseOrVal, mode, isNot) {
               try {
                 resolved = await resolveTarget();
               } catch (err) {
-                if (isThrowProp && !negated) {
-                  return;
-                }
+                if (onAssertion) onAssertion();
                 throw new AssertionError(`Expected promise to resolve, but it rejected with ${fmt(err)}`, {
                   actual: err,
                   operator: 'resolves',
                 });
               }
-              if (isThrowProp && negated) {
+              if (isThrowProp && negated && typeof resolved !== 'function') {
                 // `expect(promise).resolves.not.toThrowError()` succeeds when promise resolved cleanly
+                if (onAssertion) onAssertion();
                 return;
               }
-              return makeMatchers(resolved, negated)[prop](...args);
+              const inner = makeMatchers(resolved, negated, customMatchers, snapshotContext, customTesters, onAssertion);
+              if (typeof inner[prop] !== 'function') {
+                throw new TypeError(`Unknown matcher "${String(prop)}" on expect(...).resolves`);
+              }
+              return inner[prop](...args);
             }
 
-            // rejects
+            // rejects: promise MUST reject (even when `.rejects.not.<matcher>` is used; negation applies to inner matcher)
             let rejected = false;
             let err;
             try {
               const val = await resolveTarget();
-              if (!negated && isThrowProp) {
-                throw new AssertionError(`Expected promise to reject, but it resolved with ${fmt(val)}`, {
-                  actual: val,
-                  operator: 'rejects',
-                });
-              }
+              if (onAssertion) onAssertion();
+              throw new AssertionError(`Expected promise to reject, but it resolved with ${fmt(val)}`, {
+                actual: val,
+                operator: 'rejects',
+              });
             } catch (e) {
               if (e instanceof AssertionError && e.operator === 'rejects') throw e;
               rejected = true;
@@ -955,10 +987,11 @@ function createAsyncProxy(promiseOrVal, mode, isNot) {
             }
 
             if (!rejected) {
-              if (negated) return;
+              if (onAssertion) onAssertion();
               throw new AssertionError(`Expected promise to reject, but it resolved`, { operator: 'rejects' });
             }
             if (isThrowProp) {
+              if (onAssertion) onAssertion();
               const expected = args[0];
               const pass = matchError(err, expected);
               const ok = negated ? !pass : pass;
@@ -970,7 +1003,11 @@ function createAsyncProxy(promiseOrVal, mode, isNot) {
               }
               return;
             }
-            return makeMatchers(err, negated)[prop](...args);
+            const inner = makeMatchers(err, negated, customMatchers, snapshotContext, customTesters, onAssertion);
+            if (typeof inner[prop] !== 'function') {
+              throw new TypeError(`Unknown matcher "${String(prop)}" on expect(...).rejects`);
+            }
+            return inner[prop](...args);
           };
         },
       }
@@ -999,9 +1036,10 @@ function getMockCalls(fn) {
   return fn.mock.calls;
 }
 
-function attachCustomMatchers(matchers, received, isNot, customMatchers) {
+function attachCustomMatchers(matchers, received, isNot, customMatchers, onAssertion = null) {
   for (const [name, fn] of Object.entries(customMatchers)) {
     matchers[name] = function (...args) {
+      if (onAssertion) onAssertion();
       const ctx = {
         isNot,
         equals: (a, b) => deepEqual(a, b, false),
@@ -1027,12 +1065,15 @@ function attachCustomMatchers(matchers, received, isNot, customMatchers) {
   return matchers;
 }
 
-export function createExpect(snapshotContext = null) {
+export function createExpect(
+  snapshotContext = null,
+  { onAssertion = null, onExpectAssertions = null, onHasAssertions = null } = {}
+) {
   const customMatchers = Object.create(null);
   const customTesters = [];
 
   function scopedExpect(received) {
-    return makeMatchers(received, false, customMatchers, snapshotContext, customTesters);
+    return makeMatchers(received, false, customMatchers, snapshotContext, customTesters, onAssertion);
   }
 
   scopedExpect.extend = (defs) => {
@@ -1047,8 +1088,12 @@ export function createExpect(snapshotContext = null) {
       }
     }
   };
-  scopedExpect.assertions = () => {};
-  scopedExpect.hasAssertions = () => {};
+  scopedExpect.assertions = (n) => {
+    if (onExpectAssertions) onExpectAssertions(Number(n));
+  };
+  scopedExpect.hasAssertions = () => {
+    if (onHasAssertions) onHasAssertions();
+  };
   scopedExpect.any = expect.any;
   scopedExpect.anything = expect.anything;
   scopedExpect.toBeOneOf = expect.toBeOneOf;
@@ -1061,8 +1106,9 @@ export function createExpect(snapshotContext = null) {
   return scopedExpect;
 }
 
-export function createAssert() {
+export function createAssert({ onAssertion = null } = {}) {
   const check = (cond, msg, extra = {}) => {
+    if (onAssertion) onAssertion();
     if (!cond) throw new AssertionError(msg, extra);
   };
 

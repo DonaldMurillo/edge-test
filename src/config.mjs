@@ -90,6 +90,8 @@ export const DEFAULT_CONFIG = Object.freeze({
   coverageDiff: null, // true (report PR diff coverage) or number 0-100 (enforce threshold)
   since: null, // git ref for --coverage-diff / --affected
   updateSnapshots: false, // -u / --update-snapshots
+  forbidOnly: Boolean(process.env.CI), // Fail if .only is left in tests (default true in CI)
+  passWithNoTests: false, // Fail if a test file registers 0 tests (prevents silent empty-suite false positives)
   flakeHunt: 0, // N randomized iterations (>1 enables Flake Hunter)
   flakeJitterMs: 0,
   workspaces: false,

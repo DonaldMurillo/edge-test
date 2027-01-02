@@ -549,7 +549,7 @@ export async function runHeavyLane(heavyEntries, config) {
     timeoutMs: Math.max(60000, (config.fileTimeoutMs || 30000) * Math.min(heavyEntries.length, 6)),
   });
   const wallMs = performance.now() - t0;
-  const files = normalizeNodeTapOutput(execRes, heavyEntries, wallMs);
+  const files = normalizeNodeTapOutput(execRes, heavyEntries, wallMs, config);
   return {
     files,
     wallMs,
@@ -861,9 +861,21 @@ function normalizeVitestJson(parsed, heavyEntries, rootDir, execRes, runnerLabel
   });
 }
 
-function normalizeNodeTapOutput(execRes, heavyEntries, totalWallMs) {
+function normalizeNodeTapOutput(execRes, heavyEntries, totalWallMs, config = {}) {
   const perFileWallUs = (totalWallMs * 1000) / Math.max(1, heavyEntries.length);
-  const ok = execRes.exitCode === 0 && !execRes.timedOut;
+  const stdout = String(execRes.stdout || '');
+  const testsMatch = stdout.match(/^#\s+tests\s+(\d+)/m);
+  const failMatch = stdout.match(/^#\s+fail\s+(\d+)/m);
+  const tapTests = testsMatch ? Number.parseInt(testsMatch[1], 10) : null;
+  const tapFails = failMatch ? Number.parseInt(failMatch[1], 10) : 0;
+  const hasTapNotOk = /^not ok\b/m.test(stdout);
+  const emptyFail = tapTests === 0 && heavyEntries.length > 0 && !config.passWithNoTests;
+
+  const ok = execRes.exitCode === 0 && !execRes.timedOut && tapFails === 0 && !hasTapNotOk && !emptyFail;
+  const failMsg = emptyFail
+    ? 'node --test executed 0 tests (pass --pass-with-no-tests to allow empty heavy-lane files)'
+    : (execRes.stderr || stdout || 'node --test failed').slice(-800).trim();
+
   return heavyEntries.map((entry) => ({
     jobId: `heavy_${entry.relPath}`,
     isolateId: 'heavy:node-test',
@@ -883,7 +895,7 @@ function normalizeNodeTapOutput(execRes, heavyEntries, totalWallMs) {
           ? null
           : {
               name: 'HeavyLaneError',
-              message: (execRes.stderr || execRes.stdout || 'node --test failed').slice(-800).trim(),
+              message: failMsg,
               stack: '',
             },
         diagnostics: [],

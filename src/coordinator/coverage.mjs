@@ -665,7 +665,18 @@ export function checkCoverageThresholds(coverage, thresholds = null) {
   }
   const failures = [];
   for (const [metric, minPct] of Object.entries(active)) {
-    const actual = Number(coverage.summary[metric]?.pct ?? 0);
+    const bucket = coverage.summary[metric];
+    const total = Number(bucket?.total ?? 0);
+    if (coverage.summary.files === 0 || total === 0) {
+      failures.push({
+        metric,
+        actual: 0,
+        threshold: minPct,
+        message: `Coverage threshold for ${metric} (${minPct}%) not met: 0 measurable ${metric} collected (refusing to treat 0/0 as 100%)`,
+      });
+      continue;
+    }
+    const actual = Number(bucket?.pct ?? 0);
     if (actual < minPct) {
       failures.push({
         metric,

@@ -156,6 +156,9 @@ export class MockRegistry {
     };
 
     if (accessTypeOrImpl === 'get' || accessTypeOrImpl === 'set') {
+      if (!hasOwn && !protoDesc) {
+        throw new TypeError(`Cannot spy on property "${String(methodName)}" because it does not exist on target`);
+      }
       const origAccessor = accessTypeOrImpl === 'get' ? protoDesc?.get : protoDesc?.set;
       const spy = this.fn(typeof origAccessor === 'function' ? origAccessor : undefined);
       spy.mockRestore = restore;
@@ -171,6 +174,14 @@ export class MockRegistry {
 
     const customImpl = typeof accessTypeOrImpl === 'function' ? accessTypeOrImpl : undefined;
     const original = target[methodName];
+    if (!(methodName in target)) {
+      throw new TypeError(`Cannot spy on property "${String(methodName)}" because it does not exist on target`);
+    }
+    if (typeof original !== 'function' && !protoDesc?.get) {
+      throw new TypeError(
+        `Cannot spy on property "${String(methodName)}" because it is not a function (received ${typeof original})`
+      );
+    }
     const spy = this.fn(customImpl || (typeof original === 'function' ? original : undefined));
     spy.mockRestore = restore;
 

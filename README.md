@@ -362,7 +362,8 @@ Built-in zero-dependency workflows that leverage warm V8 Isolates and Copy-on-Wr
 - **PR Diff-Only Coverage (`--coverage-diff`)**: intersects V8 / unified hybrid coverage with `git diff -U0` changed lines only (`edge-test --hybrid --since origin/main --coverage-diff 90`), enforcing high coverage on new/edited code even in legacy repos.
 - **Deterministic Flake Hunter (`--flake-hunt <n>`)**: runs `N` shuffled fresh-realm iterations inside warm isolates (`edge-test test/unit --flake-hunt 20` runs 20 iterations / 100 realms in **2.0 s** at **37 ms/iter** warm) to surface intermittent race conditions before merge.
 - **Monorepo Workspaces (`--workspaces` / `--affected`)**: zero-dep `pnpm-workspace.yaml` & `package.json#workspaces` discovery (verified on `TanStack/form`'s 59 packages) with transitive affected-graph resolution running all affected packages inside **one shared warm V8 Isolate pool**.
-- **Hoisted Factory Mocks, Mutable ESM `spyOn`, & `.snap` Updates (`-u`)**: top-level `vi.mock(spec, async (importOriginal) => ...)` hoisting before ESM linking, live-binding Proxy wrapping for `vi.spyOn(ns, 'fn')` on native `import * as ns` modules, and Jest/Vitest Snapshot v1 `.snap` writing via `-u` / `--update-snapshots`.
+- **Hoisted Factory Mocks, Mutable ESM `spyOn`, & `.snap` Updates (`-u`)**: top-level `vi.mock(spec, async (importOriginal) => ...)` hoisting before ESM linking (comment/string-safe), live-binding Proxy wrapping for `vi.spyOn(ns, 'fn')` on native `import * as ns` modules, and Jest/Vitest Snapshot v1 `.snap` writing via `-u` / `--update-snapshots`.
+- **Strict Zero-False-Positive Engine**: enforces `expect.assertions(n)` & `expect.hasAssertions()`, per-test `unhandledRejection` / `uncaughtException` traps (catching unawaited `.resolves`/`.rejects`), strict `.rejects.not` & `.resolves.toThrow()` semantics, exact snapshot matching, strict `vi.spyOn` target validation, CI `.only` guard (`--forbid-only` on by default when `CI=true`), empty 0-test file rejection (`ERR_EDGE_NO_TESTS`), 0/0 coverage threshold guard, real seeded `--flake-jitter` timer injection, strict `node:test` TAP parsing, and zero-test MCP agent warnings.
 
 ---
 
@@ -462,7 +463,11 @@ Execution, Coverage & Reporting:
   --coverage-branches <p>  Fail run if branch coverage is below threshold (0-100)
   --coverage-diff [pct]    Report (or enforce threshold on) PR diff changed lines only
   --update-snapshots, -u   Write or update Jest/Vitest .snap snapshot files
+  --forbid-only            Fail run if any test/suite uses .only (default: on when CI=true)
+  --allow-only             Allow .only even when running under CI
+  --pass-with-no-tests     Allow test files that register 0 tests to pass
   --flake-hunt <n>         Run N shuffled fresh-realm iterations to catch flaky tests
+  --flake-jitter <ms>      Add seeded async timer jitter during --flake-hunt
   --workspaces / --affected Run pnpm/npm/yarn monorepo workspaces in 1 shared warm pool
   --reporter <type>        spec (default) | tap | json | junit | html
   --report-file <path>     Write report output to file

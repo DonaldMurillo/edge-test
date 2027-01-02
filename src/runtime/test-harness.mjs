@@ -298,9 +298,29 @@ export class TestHarness {
     };
     harness._snapshotCounters = new Map();
 
-    const scopedExpect = createExpect(snapshotContext);
-    scopedExpect.getState = () => ({ testPath: harness.filePath });
-    const scopedAssert = createAssert();
+    harness._assertionState = { count: 0, expected: null, requireAny: false };
+    const scopedExpect = createExpect(snapshotContext, {
+      onAssertion: () => {
+        if (harness._assertionState) harness._assertionState.count += 1;
+      },
+      onExpectAssertions: (n) => {
+        if (harness._assertionState) harness._assertionState.expected = n;
+      },
+      onHasAssertions: () => {
+        if (harness._assertionState) harness._assertionState.requireAny = true;
+      },
+    });
+    scopedExpect.getState = () => ({
+      testPath: harness.filePath,
+      currentTestName: harness._currentTestFullName || '',
+      assertionCalls: harness._assertionState?.count || 0,
+      expectedAssertionsNumber: harness._assertionState?.expected ?? null,
+    });
+    const scopedAssert = createAssert({
+      onAssertion: () => {
+        if (harness._assertionState) harness._assertionState.count += 1;
+      },
+    });
     const waitFor = async (callback, options = {}) => {
       const opts = typeof options === 'number' ? { timeout: options } : options || {};
       const timeout = opts.timeout ?? 1000;
@@ -440,6 +460,14 @@ export class TestHarness {
    * active CPU accounting, wall timeouts, waitUntil draining, and leak detection.
    */
   async run({ grep = null, onlyIndex = null } = {}) {
+    if (this.config?.forbidOnly && this.hasOnly) {
+      const err = new Error(
+        `ERR_EDGE_FORBID_ONLY: ".only" modifier found in "${this.relPath}" while forbidOnly/CI is enabled.`
+      );
+      err.code = 'ERR_EDGE_FORBID_ONLY';
+      throw err;
+    }
+
     const results = [];
     const grepRegex = grep ? (grep instanceof RegExp ? grep : new RegExp(grep, 'i')) : null;
     const baseSnapshot = this.config.isolatedStoragePerTest ? this.realm.snapshotStorage() : null;
@@ -455,6 +483,14 @@ export class TestHarness {
 
     if (typeof this._flushSnapshots === 'function') {
       this._flushSnapshots();
+    }
+
+    if (!grepRegex && onlyIndex === null && results.length === 0 && !this.config?.passWithNoTests) {
+      const err = new Error(
+        `ERR_EDGE_NO_TESTS: No tests found in "${this.relPath}". Pass --pass-with-no-tests to allow empty suites.`
+      );
+      err.code = 'ERR_EDGE_NO_TESTS';
+      throw err;
     }
 
     return results;
@@ -727,6 +763,7 @@ export class TestHarness {
         mock: makeMockWithTimers(),
         assert: createNodeTestAssert(() => {
           assertCount += 1;
+          if (this._assertionState) this._assertionState.count += 1;
         }),
         plan: (n) => {
           planned = Number(n);
@@ -837,6 +874,7 @@ export class TestHarness {
     const rootCtx = makeTestContext(node.name, fullName, node.timeoutMs);
     const tContext = rootCtx.t;
     this._currentTestFullName = fullName;
+    this._assertionState = { count: 0, expected: null, requireAny: false };
     if (this.realm.ioContext.onActivity) this.realm.ioContext.onActivity();
     const finishHooks = [];
     this._currentFinishHooks = finishHooks;
@@ -846,6 +884,23 @@ export class TestHarness {
     let status = 'passed';
     let error = null;
     let leakedHandles = null;
+
+    // Trap unhandled promise rejections & uncaught async errors during this test
+    // so fire-and-forget broken async code or unawaited `expect(p).resolves...` NEVER false-passes!
+    const unhandledRejections = new Map();
+    const uncaughtErrors = [];
+    const onUnhandledRejection = (reason, promise) => {
+      unhandledRejections.set(promise, reason);
+    };
+    const onRejectionHandled = (promise) => {
+      unhandledRejections.delete(promise);
+    };
+    const onUncaughtException = (err) => {
+      uncaughtErrors.push(err);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+    process.on('rejectionHandled', onRejectionHandled);
+    process.on('uncaughtException', onUncaughtException);
 
     if (this.onActiveFlags) this.onActiveFlags(1);
 
@@ -867,7 +922,44 @@ export class TestHarness {
         throw waitErrors[0];
       }
 
+      // Give Node one immediate check turn so unawaited rejected promises trigger `unhandledRejection`
+      await new Promise((r) => setImmediate(r));
+
+      if (uncaughtErrors.length > 0) {
+        const ue = uncaughtErrors[0];
+        const wrapped = ue instanceof Error ? ue : new Error(`Uncaught async error: ${String(ue)}`);
+        if (!wrapped.code) wrapped.code = 'ERR_EDGE_UNCAUGHT_EXCEPTION';
+        throw wrapped;
+      }
+      if (unhandledRejections.size > 0) {
+        const reason = unhandledRejections.values().next().value;
+        const wrapped =
+          reason instanceof Error
+            ? new Error(`Unhandled Promise Rejection during test: ${reason.message}`, { cause: reason })
+            : new Error(`Unhandled Promise Rejection during test: ${String(reason)}`);
+        wrapped.code = 'ERR_EDGE_UNHANDLED_REJECTION';
+        if (reason instanceof Error && reason.stack) wrapped.stack = reason.stack;
+        throw wrapped;
+      }
+
       rootCtx.verifyPlan();
+
+      // Enforce expect.assertions(n) and expect.hasAssertions()
+      const aState = this._assertionState;
+      if (aState) {
+        if (aState.expected !== null && aState.count !== aState.expected) {
+          throw new AssertionError(
+            `Expected ${aState.expected} assertion${aState.expected === 1 ? '' : 's'} to be called, but received ${aState.count} assertion call${aState.count === 1 ? '' : 's'}.`,
+            { actual: aState.count, expected: aState.expected, operator: 'expect.assertions' }
+          );
+        }
+        if (aState.requireAny && aState.count === 0) {
+          throw new AssertionError(
+            `Expected at least one assertion to be called, but received none.`,
+            { actual: 0, expected: '>= 1', operator: 'expect.hasAssertions' }
+          );
+        }
+      }
     } catch (err) {
       if (err && err._edgeSkip) {
         status = 'skipped';
@@ -876,6 +968,9 @@ export class TestHarness {
         error = serializeError(err);
       }
     } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+      process.off('rejectionHandled', onRejectionHandled);
+      process.off('uncaughtException', onUncaughtException);
       try {
         await this.#runWithTimeout(() => rootCtx.runAfterHooks(), node.timeoutMs, 't.after hook');
       } catch (afterErr) {

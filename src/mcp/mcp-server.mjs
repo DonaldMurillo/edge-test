@@ -265,13 +265,31 @@ export class EdgeMcpServer {
         coverage: typeof args.coverage === 'boolean' ? args.coverage : undefined,
       },
       async () => {
-        // If catalog hasn't been warmed yet, run full targets once to populate reverse-dep graph
-        if (runner.fileCatalog.size === 0) {
+        const FULL_CONFIG_FILES = new Set([
+          'package.json',
+          'package-lock.json',
+          'pnpm-lock.yaml',
+          'yarn.lock',
+          'tsconfig.json',
+          'vitest.config.ts',
+          'vitest.config.mts',
+          'vitest.config.js',
+          'jest.config.js',
+          'jest.config.ts',
+          'edge-test.config.mjs',
+        ]);
+        const hasConfigChange = changedList.some((p) => FULL_CONFIG_FILES.has(path.basename(p)));
+
+        // If catalog hasn't been warmed yet or a config/lockfile changed, run full targets
+        if (runner.fileCatalog.size === 0 || hasConfigChange) {
           const warm = await runner.run(targets);
           return {
             ...formatCompactAgentResult(warm, performance.now() - t0),
             incremental: false,
-            note: 'Initial run warmed reverse-dependency graph; subsequent calls will run impacted files only.',
+            testsExecuted: (warm.summary?.totalTests || 0) > 0,
+            note: hasConfigChange
+              ? 'Config/lockfile change detected; executed full target suite.'
+              : 'Initial run warmed reverse-dependency graph; subsequent calls will run impacted files only.',
           };
         }
 
@@ -286,14 +304,23 @@ export class EdgeMcpServer {
         }
 
         if (impacted.size === 0) {
+          const changedRels = changedList.map((p) => path.relative(this.rootDir, p));
+          const touchedCode = changedRels.some((r) => /\.(mjs|cjs|js|jsx|mts|cts|ts|tsx)$/.test(r));
           return {
             ok: true,
             incremental: true,
+            testsExecuted: false,
             wallMs: Number((performance.now() - t0).toFixed(1)),
-            changedFiles: changedList.map((p) => path.relative(this.rootDir, p)),
+            changedFiles: changedRels,
             impactedFiles: 0,
             summary: { totalFiles: 0, passedFiles: 0, failedFiles: 0, totalTests: 0, passedTests: 0, failedTests: 0 },
             failures: [],
+            ...(touchedCode
+              ? {
+                  warning:
+                    '0 tests executed: no tracked test imports the changed source file(s). Do not treat this as verification — run `run_tests` or add unit tests for these files.',
+                }
+              : {}),
           };
         }
 
@@ -301,6 +328,7 @@ export class EdgeMcpServer {
         return {
           ...formatCompactAgentResult(res, performance.now() - t0),
           incremental: true,
+          testsExecuted: (res.summary?.totalTests || 0) > 0,
           changedFiles: changedList.map((p) => path.relative(this.rootDir, p)),
           impactedFiles: impacted.size,
         };

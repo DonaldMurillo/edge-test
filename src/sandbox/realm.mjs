@@ -93,7 +93,12 @@ export function createIsolatedRealm(options = {}) {
   const bootStartNs = process.hrtime.bigint();
 
   const clock = new EdgeClock({ frozenClock: Boolean(options.frozenClock) });
-  const ioContext = new IoContext({ clock, onActivity: options.onActivity || null });
+  const ioContext = new IoContext({
+    clock,
+    onActivity: options.onActivity || null,
+    jitterMs: options.flakeJitterMs || 0,
+    jitterSeed: options.flakeSeed || 1,
+  });
   const vfs = new EdgeVFS({
     mode: options.fsMode || 'cow',
     cwd: options.cwd || options.rootDir || process.cwd(),

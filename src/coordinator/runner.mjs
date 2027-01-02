@@ -72,12 +72,16 @@ export class EdgeRunner {
       }
     }
 
-    // Apply per-run overrides (used by persistent daemon client requests)
+    // Apply per-run overrides (used by persistent daemon client requests & flake hunter)
     const prevGrep = this.config.grep;
     const prevBail = this.config.bail;
+    const prevJitter = this.config.flakeJitterMs;
+    const prevSeed = this.config.flakeSeed;
     if (runOverrides) {
       if (runOverrides.grep !== undefined) this.config.grep = runOverrides.grep;
       if (runOverrides.bail !== undefined) this.config.bail = runOverrides.bail;
+      if (runOverrides.flakeJitterMs !== undefined) this.config.flakeJitterMs = runOverrides.flakeJitterMs;
+      if (runOverrides.flakeSeed !== undefined) this.config.flakeSeed = runOverrides.flakeSeed;
     }
 
     try {
@@ -156,6 +160,8 @@ export class EdgeRunner {
       if (runOverrides) {
         this.config.grep = prevGrep;
         this.config.bail = prevBail;
+        this.config.flakeJitterMs = prevJitter;
+        this.config.flakeSeed = prevSeed;
       }
     }
   }

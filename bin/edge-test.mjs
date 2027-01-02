@@ -240,6 +240,15 @@ function parseArgs(argv) {
       case '--update-snapshots':
         opts.updateSnapshots = true;
         break;
+      case '--forbid-only':
+        opts.forbidOnly = true;
+        break;
+      case '--allow-only':
+        opts.forbidOnly = false;
+        break;
+      case '--pass-with-no-tests':
+        opts.passWithNoTests = true;
+        break;
       case '--flake-hunt':
         opts.flakeHunt = Number.parseInt(nextVal(), 10);
         break;
@@ -357,8 +366,11 @@ Execution, Coverage & Reporting Options:
   --coverage-branches <p>  Fail run if branch coverage is below threshold (0-100)
   --coverage-diff [pct]    Report (or enforce threshold on) PR diff changed lines only
   --update-snapshots, -u   Write or update Jest/Vitest .snap snapshot files
+  --forbid-only            Fail run if any test/suite uses .only (default: on when CI=true)
+  --allow-only             Allow .only even when running under CI
+  --pass-with-no-tests     Allow test files that register 0 tests to pass
   --flake-hunt <n>         Run N shuffled fresh-realm iterations to catch flaky tests
-  --flake-jitter <ms>      Add randomized async timer jitter during --flake-hunt
+  --flake-jitter <ms>      Add seeded async timer jitter during --flake-hunt
   --workspaces             Discover & run pnpm/npm/yarn monorepo workspaces in 1 shared pool
   --affected               Run only workspace packages affected by git diff (--since <ref>)
   --reporter <type>        spec (default) | tap | json | junit | html

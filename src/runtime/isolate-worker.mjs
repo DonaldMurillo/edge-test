@@ -324,6 +324,8 @@ async function runInFreshContext({
       envPolicy: runConfig.envPolicy || 'sanitize',
       env: runConfig.env,
       captureConsole: runConfig.captureConsole,
+      flakeJitterMs: runConfig.flakeJitterMs || 0,
+      flakeSeed: runConfig.flakeSeed || 1,
       domPool: useDomPool ? domPool : null,
       onActivity: () => control.touchHeartbeat(Date.now()),
     });

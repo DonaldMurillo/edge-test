@@ -7,9 +7,11 @@
  * forgotten timers never hang the test runner or leak into subsequent tests.
  */
 export class IoContext {
-  constructor({ clock = null, onActivity = null } = {}) {
+  constructor({ clock = null, onActivity = null, jitterMs = 0, jitterSeed = 1 } = {}) {
     this.clock = clock;
     this.onActivity = onActivity;
+    this.jitterMs = Math.max(0, Number(jitterMs) || 0);
+    this._jitterState = ((Number(jitterSeed) || 1) * 2654435761) >>> 0;
     this.disposed = false;
 
     this.timeouts = new Set();
@@ -34,6 +36,15 @@ export class IoContext {
     });
   }
 
+  #nextJitterMs() {
+    if (this.jitterMs <= 0) return 0;
+    this._jitterState = (this._jitterState + 0x6d2b79f5) | 0;
+    let t = Math.imul(this._jitterState ^ (this._jitterState >>> 15), 1 | this._jitterState);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    const rand = ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    return Math.round(rand * this.jitterMs);
+  }
+
   setTimeout = (fn, delay = 0, ...args) => {
     if (this.disposed) return { _disposed: true, ref() { return this; }, unref() { return this; } };
     this.stats.timersCreated += 1;
@@ -42,6 +53,7 @@ export class IoContext {
       return this.clock.scheduleTimeout(fn, delay, args);
     }
 
+    const effectiveDelay = Math.max(0, (Number(delay) || 0) + this.#nextJitterMs());
     const handle = globalThis.setTimeout(() => {
       this.timeouts.delete(handle);
       if (this.disposed) return;
@@ -50,7 +62,7 @@ export class IoContext {
       if (typeof fn === 'function') {
         fn(...args);
       }
-    }, delay);
+    }, effectiveDelay);
 
     this.timeouts.add(handle);
     return handle;
